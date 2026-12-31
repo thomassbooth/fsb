@@ -1,11 +1,10 @@
-# Tests and packages fsb for each system, for each pull request. Only a tag such as v0.1.0
-# publishes the packages, and a push to main starts nothing.
-name: build
+# Tests, packages and publishes fsb for each system when a tag such as v0.1.0 is pushed.
+# Nothing else starts it.
+name: release
 
 on:
   push:
     tags: ["v*"]
-  pull_request:
 
 permissions:
   contents: read
@@ -53,7 +52,6 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
     permissions:

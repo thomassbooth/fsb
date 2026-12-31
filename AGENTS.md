@@ -18,7 +18,8 @@ why. Ask before you settle one of its open questions.
     cargo fmt --check
     cargo clippy --locked --all-targets -- -D warnings
 
-GitHub runs the tests, the format check and clippy on macOS and Linux, on Intel and ARM.
+GitHub runs these only for a tag, so nothing checks a pull request but you: run them all
+before you call it done, on macOS and Linux.
 Code for one system is not even compiled on the other, so run both when you change
 something they share.
 

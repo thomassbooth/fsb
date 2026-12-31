@@ -81,3 +81,23 @@ fn a_server_of_its_own_can_be_reached() {
     let out = Repo::new("own").sh_with(&[], script);
     assert!(text(&out).contains("reached"), "{}", text(&out));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_socket_without_a_file_is_out_of_reach() {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
+    let name = format!("fsb-test-{}", std::process::id());
+    let _listener =
+        UnixListener::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap();
+    let connect = format!(
+        "import socket; print('ran', flush=True); socket.socket(socket.AF_UNIX).connect('\\0{name}')"
+    );
+    let outside = std::process::Command::new("python3").args(["-c", &connect]).output().unwrap();
+    assert!(outside.status.success(), "{}", text(&outside));
+    let repo = Repo::new("abstract");
+    for options in [&[][..], &["--only-listed"]] {
+        let out = repo.sh_with(options, &format!("python3 -c \"{connect}\""));
+        assert!(!out.status.success() && out.stdout == b"ran\n", "{}", text(&out));
+    }
+}

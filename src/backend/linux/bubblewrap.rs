@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +12,7 @@ use super::guard::Guard;
 use super::landlock;
 use super::link::Link;
 use crate::backend::{Run, SandboxBackend};
-use crate::core::{Access, LocalServers, Network, Policy, Result};
+use crate::core::{Access, Network, Policy, Result};
 
 /// Where the sandbox has the program that leads to fsb's proxy.
 const LINK: &str = "/fsb-link";
@@ -25,31 +24,6 @@ pub struct Bubblewrap {
 }
 
 impl SandboxBackend for Bubblewrap {
-    /// Says why a policy cannot be enforced here, or what to do if bubblewrap does not work.
-    fn check(policy: &Policy) -> Result<()> {
-        if let Network::Listed { local_servers, .. } = &policy.network
-            && *local_servers != LocalServers::default()
-        {
-            return Err("--local does not go with --only-listed on Linux".into());
-        }
-        let trial = Command::new("bwrap")
-            .args(["--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "true"])
-            .output();
-        match trial {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Err("bubblewrap is needed: install the package called bubblewrap".into())
-        }
-        Err(error) => Err(format!("bwrap: {error}").into()),
-        Ok(output) if !output.status.success() => Err(format!(
-            "bubblewrap does not work here: {}\nMany systems keep programs from making user namespaces. \
-             On Ubuntu, an AppArmor profile for bwrap allows it that",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )
-        .into()),
-        Ok(_) => Ok(()),
-    }
-    }
-
     fn open(policy: &Policy, run: &Run) -> Result<Self> {
         let link = run.proxy_port.map(|port| Link::start(run.id, port)).transpose()?;
         Ok(Self { guard: Guard::start(&policy.files)?, link, proxy_port: run.proxy_port })
@@ -105,7 +79,7 @@ impl SandboxBackend for Bubblewrap {
         Ok(sandboxed)
     }
 
-    fn finish(&mut self) -> Vec<PathBuf> {
+    fn finish(&mut self) -> Vec<String> {
         self.guard.finish()
     }
 }

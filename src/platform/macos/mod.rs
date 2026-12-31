@@ -6,6 +6,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub mod detection;
+
 /// Tools and libraries. Homebrew is listed by part because its `var` holds databases.
 const READABLE: &[&str] = &[
     "/usr",

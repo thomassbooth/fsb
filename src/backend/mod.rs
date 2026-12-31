@@ -1,7 +1,7 @@
 //! Holds a run to its policy, with a part for each system.
 use std::convert::Infallible;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use crate::core::{Policy, Result};
@@ -30,12 +30,10 @@ pub struct Run<'a> {
     pub proxy_port: Option<u16>,
 }
 
-/// A way to hold programs to a policy. What it makes outside the sandbox goes when it is
+/// A way to hold programs to a policy that this machine can enforce: `core::compare` has
+/// seen to that. What it makes outside the sandbox goes when it is
 /// dropped.
 pub trait SandboxBackend: Sized {
-    /// Fails if this machine cannot hold a run to the policy.
-    fn check(policy: &Policy) -> Result<()>;
-
     /// Makes what has to be there before anything runs in the sandbox.
     fn open(policy: &Policy, run: &Run) -> Result<Self>;
 
@@ -51,8 +49,8 @@ pub trait SandboxBackend: Sized {
         command: &[OsString],
     ) -> Result<Command>;
 
-    /// For when all in the sandbox has ended. Returns what had to be removed.
-    fn finish(&mut self) -> Vec<PathBuf>;
+    /// For when all in the sandbox has ended. Returns what the user should know.
+    fn finish(&mut self) -> Vec<String>;
 }
 
 /// Runs as the part of fsb that is inside a sandbox, if this process is to be that. It

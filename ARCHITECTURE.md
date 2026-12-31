@@ -85,13 +85,14 @@ src/
   core/              pure: no system calls
     policy.rs        Options, Facts and Policy
     build.rs         Options + Facts -> Policy
+    capabilities.rs  Policy + Capabilities -> what falls short
     agents.rs        what each agent needs
     protected.rs     what must not be changed in a project
     error.rs
 
-  platform/          the machine -> Facts; reads, never changes
+  platform/          the machine -> Facts and Capabilities; reads, never changes
     facts.rs         the project, its repository, the command
-    macos.rs  linux.rs
+    macos/  linux/   tools and paths, and detection.rs
 
   execution/         supervises a run, outside the sandbox
     lifecycle.rs     start, wait, clean up
@@ -135,7 +136,7 @@ uses bubblewrap, Landlock, a guard for files and a link to the proxy together.
 (all that a run may do; what is not in it is denied). The proxy's port is not in `Policy`:
 it is known only once the proxy has started, and `--dry-run` must not start anything.
 
-`backend/mod.rs` has the trait. A backend checks a policy, opens what a run needs, gives a
+`backend/mod.rs` has the trait. A backend opens what a run needs, gives a
 command that locks itself in, and says at the end what it had to remove.
 
 ### An example
@@ -220,13 +221,24 @@ skip its first-run questions.
 - **Both:** programs that ignore proxy settings have no internet. That includes git over
   SSH, and anything over UDP.
 
-### Silent fallbacks to remove
+### Capabilities
 
-These make the sandbox weaker without a word. Capabilities are to report them:
+`platform/` finds how well this machine can enforce each protection, and `core/` compares
+that with what the policy needs. Nothing is ever weaker without a word:
 
-- **Linux:** before version 6 of Landlock, sockets without a file can be reached.
-- **Linux:** if a folder cannot be watched, a file that may not be made is removed only
-  when the run ends. If the place of a `.git` cannot be held, it is removed once made.
+| Support | Meaning | What fsb does |
+|---|---|---|
+| `Full` | enforced | |
+| `Limited` | always weaker on this system | `--dry-run` shows it |
+| `Weaker` | weaker because of how this machine is | says so at each run |
+| `Missing` | an agent could get out | does not start, and says what to do |
+
+A new protection gets a field in `Capabilities`. `compare` takes that apart field by field,
+so it does not compile until the new one is in it.
+
+On Linux before 6.12, sockets without a file cannot be closed while the network is open.
+Through one of the display's, an agent could read what you type. So fsb does not start if
+the display or a program of yours has one, and `--only-listed` works all the same.
 
 ## Tests
 
@@ -240,8 +252,7 @@ fsb works after each step.
 
 1. Done: `Options`, `Facts`, `Policy` and `--dry-run`.
 2. Done: this layout, with Seatbelt and bubblewrap behind `SandboxBackend`.
-3. Capabilities: `platform/` finds what this machine can enforce, and `core/` compares it
-   with the policy: enforced, weaker, or fsb does not start.
+3. Done: capabilities. fsb says where it protects less, or does not start.
 4. seccomp on Linux, to block system calls that agents do not need.
 5. All traffic through the proxy, a home for each project, and shared logins.
 6. The namespace backend, chosen with an option while it is new. When the same escape

@@ -7,6 +7,8 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
+pub mod detection;
+
 const READABLE: &[&str] = &[
     "/usr",
     "/bin",

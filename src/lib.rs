@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::Read;
 use std::process::ExitCode;
 
-use backend::{Backend, SandboxBackend};
+use backend::Backend;
 use core::Result;
 use execution::RunDir;
 
@@ -37,13 +37,17 @@ fn run() -> Result<ExitCode> {
     let repo = facts.git.as_ref().map(|git| git.root.as_path());
     if options.dry_run {
         let policy = core::build(&options, &facts, &RunDir::next(&cache, repo, &id))?;
-        Backend::check(&policy)?;
         print!("{policy}");
+        print!("{}", core::compare(&policy, &platform::capabilities(&policy))?);
         return Ok(ExitCode::SUCCESS);
     }
     let dir = RunDir::make(&cache, repo, &id)?;
     let policy = core::build(&options, &facts, dir.path())?;
-    Backend::check(&policy)?;
+    let shortfalls = core::compare(&policy, &platform::capabilities(&policy))?;
+    // Those that are always there would only be noise: --dry-run and the README have them.
+    for why in shortfalls.weaker {
+        eprintln!("fsb: less protected: {why}");
+    }
     execution::supervise::<Backend>(id, dir, policy)
 }
 

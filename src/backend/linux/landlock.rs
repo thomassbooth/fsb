@@ -3,6 +3,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use crate::core::Result;
+use crate::platform::landlock_version;
 
 /// Holds this process, and all it starts, to a ruleset. It makes only system calls, so it
 /// may be called between fork and exec.
@@ -22,7 +23,6 @@ pub fn restrict(ruleset: &OwnedFd) -> io::Result<()> {
 pub fn open_ports(closed: &[u16]) -> Result<OwnedFd> {
     const CONNECT_TCP: u64 = 1 << 1;
     const NET_PORT: libc::c_int = 2;
-    const VERSION: libc::c_uint = 1;
     const ABSTRACT_SOCKETS: u64 = 1;
     #[repr(C)]
     struct Ruleset {
@@ -35,22 +35,11 @@ pub fn open_ports(closed: &[u16]) -> Result<OwnedFd> {
         access: u64,
         port: u64,
     }
+    let version = landlock_version();
     // SAFETY: the structs are laid out as the kernel's, and it copies them.
     unsafe {
-        let version = libc::syscall(
-            libc::SYS_landlock_create_ruleset,
-            std::ptr::null::<Ruleset>(),
-            0,
-            VERSION,
-        );
-        if version < 4 {
-            return Err(
-                "this needs Landlock with network rules, which is in Linux 6.7 and later. \
-                Use --only-listed on an older one"
-                    .into(),
-            );
-        }
-        // Sockets without a file, such as a desktop's, can be kept away since version 6.
+        // Before version 6 there is no closing sockets without a file: see abstract_sockets
+        // in detection.rs. Before version 4 the kernel refuses this.
         let scoped = if version >= 6 { ABSTRACT_SOCKETS } else { 0 };
         let size = if version >= 6 { 24 } else { 16 };
         let ruleset = Ruleset { files: 0, net: CONNECT_TCP, scoped };

@@ -105,6 +105,8 @@ fn a_dry_run_shows_the_policy_and_runs_nothing() {
         shown.lines().any(|line| line == format!("{name:<9} {root}{rest}"))
     };
     assert!(line("write", "") && line("keep", "/.git/hooks"), "{shown}");
+    let limited = shown.lines().any(|line| line.starts_with("limit "));
+    assert_eq!(limited, cfg!(target_os = "macos"), "{shown}");
     assert!(shown.contains("FSB_TEST_SECRET") && !shown.contains("leaked"), "{shown}");
     assert!(!repo.0.join("ran").exists());
     let temp = shown.lines().find_map(|line| line.strip_prefix("write")).unwrap().trim();

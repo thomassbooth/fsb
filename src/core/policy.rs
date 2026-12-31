@@ -80,6 +80,25 @@ pub struct Policy {
     pub notes: Vec<String>,
 }
 
+#[cfg(test)]
+impl Policy {
+    /// One that is about no project, for tests of a network or files.
+    pub fn example(network: Network, files: Vec<Access>) -> Self {
+        Self {
+            command: vec!["true".into()],
+            start: "/app".into(),
+            workspace: Workspace::Live { root: "/app".into() },
+            home: "/home".into(),
+            temp: "/tmp".into(),
+            system: Vec::new(),
+            files,
+            network,
+            env: BTreeMap::new(),
+            notes: Vec::new(),
+        }
+    }
+}
+
 /// Where the agent works.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Workspace {

@@ -6,6 +6,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::platform::can_be_opened_up;
+
 pub struct Place {
     path: PathBuf,
     /// Has a lock that runs share while they need the folder, and that the kernel lets go
@@ -28,7 +30,11 @@ impl Place {
                     if [io::ErrorKind::PermissionDenied, io::ErrorKind::ReadOnlyFilesystem]
                         .contains(&error.kind()) =>
                 {
-                    return Ok(None); // the Guard takes it away if it is made after all
+                    // The agent could make the folder writable, and then a repository.
+                    return match path.parent() {
+                        Some(folder) if can_be_opened_up(folder) => Err(error),
+                        _ => Ok(None),
+                    };
                 }
                 made => made?,
             }

@@ -1,11 +1,14 @@
 //! Looks at this machine and project. It reads, and changes nothing.
 mod facts;
 #[cfg(target_os = "linux")]
-#[path = "linux.rs"]
+#[path = "linux/mod.rs"]
 mod system;
 #[cfg(target_os = "macos")]
-#[path = "macos.rs"]
+#[path = "macos/mod.rs"]
 mod system;
 
 pub use facts::discover;
 pub use system::cache_dir;
+pub use system::detection::capabilities;
+#[cfg(target_os = "linux")]
+pub use system::detection::{can_be_opened_up, landlock_version, watch};
