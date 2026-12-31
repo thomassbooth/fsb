@@ -38,7 +38,7 @@ pub fn discover(options: &Options) -> Result<Facts> {
     if [&home, &program, &start].into_iter().chain(&reads).any(|path| path.to_str().is_none()) {
         return Err("a path is not UTF-8".into());
     }
-    let busy_ports = if options.only_listed || options.local_servers == LocalServers::All {
+    let busy_ports = if options.only_listed && options.local_servers != LocalServers::All {
         Vec::new() // no rule is about them
     } else {
         system::busy_ports()?

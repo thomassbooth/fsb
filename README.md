@@ -3,7 +3,7 @@
 A light sandbox for macOS and Linux. It opens a terminal that can reach one project and the
 internet, and nothing else of yours. Run coding agents, installs and builds in it as you
 always do. There is no VM and no background service. It uses what the system has: Seatbelt
-on macOS, and on Linux bubblewrap and Landlock.
+on macOS, and bubblewrap on Linux.
 
     cd my-project
     fsb                   # a terminal in the sandbox; exit leaves it
@@ -43,10 +43,6 @@ On Intel, use `fsb-x86_64-apple-darwin.tar.gz` instead. Nothing else is needed.
        sudo curl -fL -o /etc/apparmor.d/bwrap https://raw.githubusercontent.com/thomassbooth/fsb/main/packaging/apparmor-bwrap
        sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
-It needs Linux 6.7 or later, which `uname -r` shows. On an older one, such as Debian 12's,
-use `fsb --only-listed`. Before 6.12, that is also needed on a desktop: fsb says so and does
-not start otherwise, as the sandbox could reach the display and read what you type.
-
 ### With Rust
 
     cargo install --git https://github.com/thomassbooth/fsb
@@ -74,9 +70,9 @@ It gets this project and the internet, and nothing else of yours.
   own git would obey its config. If you want one, run `git init` before fsb. It can make
   them in folders of the project, and fsb names those afterwards: look at their
   `.git/config` and `.git/hooks` before you use git there.
-- **Internet:** open. It can run servers of its own, but not reach those that were
-  already running on your machine. Their port numbers are closed for other machines too,
-  except 22, 80 and 443: fsb says so if one of yours is on those.
+- **Internet:** any public address, through a proxy that fsb runs. There is no direct way
+  out. The proxy does not connect to your machine or to other devices on your network, and
+  fsb tells you afterwards what it could not reach. See [the network](#the-network).
 - **Environment:** only basics such as `PATH`, `TERM` and your user name are passed in.
 - **Home:** each project has a home folder of its own, in `~/.fsb/projects`. It lasts, so
   you sign in to a tool once for each project. What a bad package or skill leaves in one
@@ -96,19 +92,32 @@ Before each run, fsb copies to the home what is new or changed there, and remove
 have taken out. Copy only what you trust and every project may read. Leave out logins, and
 all of a folder such as `~/.claude`: your conversations from other projects are in it.
 
+### The network
+
+fsb sets `HTTP_PROXY` and `HTTPS_PROXY`, which most tools go by: curl, git over HTTPS, npm,
+Python, Node and Go, for example. What does not go by them has no internet. That includes
+git over SSH, UDP, and most database programs, so a database on another machine is out of
+reach.
+
+It can run servers of its own and reach them. On Linux it has a `localhost` of its own, so
+**you cannot open a server that runs in it, such as a dev server, in your browser**. On
+macOS you can.
+
 ### Allow more, or less
 
 For a model on your own machine, open its port, such as Ollama's:
 
     fsb --local 11434
 
-`--local` without a port opens all servers on your machine. `--read PATH` lets it read one
+`--local` without a port opens all servers that run on your machine when fsb starts. On Linux
+only ports from 1024 can be opened. `--read PATH` lets it read one
 more file or folder, and `--env NAME` passes one more variable in. For something stricter:
 
 - `--clone` works in a clone, and brings changes back as a branch, `fsb/<id>`. Your
   uncommitted changes are not in it.
 - `--only-listed` allows only HTTPS to package registries and GitHub, and `--allow DOMAIN`
-  adds one, such as `api.anthropic.com`. fsb names what it blocked.
+  adds one, such as `api.anthropic.com`. fsb names what it blocked. On macOS the sandbox
+  cannot reach servers of its own then.
 
 ## On Linux
 
@@ -133,8 +142,9 @@ repository it puts an empty `.git` folder there during the run, so that none can
   use a VM for code you believe is malicious.
 - What runs in it can send out what it can read: the project, with any secrets in it, and
   all logins in the project's home folder. It can also delete the project's files.
-- It can reach other devices on your network, and servers you start later. On Linux,
-  only TCP servers that were there before are closed to it, not UDP ones.
+- On macOS it shares your machine's `localhost`. It cannot reach the servers that run when
+  fsb starts, but it can reach one that you start later, and others on your network can
+  reach a server that it runs. On Linux neither is so.
 - There are no memory or CPU limits.
 - Your SSH keys and git logins are out of reach, so push from outside.
 - Look at what was written there before you run it outside the sandbox.

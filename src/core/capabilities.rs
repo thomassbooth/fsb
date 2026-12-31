@@ -2,7 +2,7 @@
 //! ever weaker without a word.
 use std::fmt;
 
-use super::{Access, LocalServers, Network, Policy, Result};
+use super::{Access, Policy, Result, Sites};
 
 /// How well this machine can enforce one protection. The text says what is wrong, and what
 /// to do about it if there is something.
@@ -25,12 +25,10 @@ pub struct Capabilities {
     pub isolation: Support,
     /// Ending all that a run has started.
     pub leftovers: Support,
-    /// With an open network: closing the ports of this machine's servers.
+    /// Unless only listed sites are open: closing this machine's servers.
     pub local_servers: Support,
-    /// With an open network: closing sockets that have no file.
-    pub abstract_sockets: Support,
-    /// With listed domains only: opening a server of this machine all the same.
-    pub listed_and_local: Support,
+    /// Opening a server of this machine on a port below 1024.
+    pub low_ports: Support,
     /// Keeping files from being made.
     pub kept_files: Support,
     /// Keeping a repository from being made.
@@ -57,9 +55,8 @@ impl fmt::Display for Shortfalls {
 
 /// Fails if something that the policy needs is missing.
 pub fn compare(policy: &Policy, capabilities: &Capabilities) -> Result<Shortfalls> {
-    let open = matches!(policy.network, Network::Open { .. });
-    let listed_and_local = matches!(&policy.network, Network::Listed { local_servers, .. }
-        if *local_servers != LocalServers::default());
+    let public = policy.network.sites == Sites::Public;
+    let low_ports = policy.network.servers.iter().any(|port| *port < 1024);
     let keeps = policy.files.iter().any(|a| matches!(a, Access::Keep(_) | Access::KeepAll(_)));
     let keeps_repository = policy
         .files
@@ -71,17 +68,15 @@ pub fn compare(policy: &Policy, capabilities: &Capabilities) -> Result<Shortfall
         isolation,
         leftovers,
         local_servers,
-        abstract_sockets,
-        listed_and_local: both,
+        low_ports: low,
         kept_files,
         repository_place,
     } = capabilities;
     let needs = [
         (true, isolation),
         (true, leftovers),
-        (open, local_servers),
-        (open, abstract_sockets),
-        (listed_and_local, both),
+        (public, local_servers),
+        (low_ports, low),
         (keeps, kept_files),
         (keeps_repository, repository_place),
     ];
@@ -100,9 +95,9 @@ pub fn compare(policy: &Policy, capabilities: &Capabilities) -> Result<Shortfall
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::Network;
 
-    const NAMES: [&str; 7] =
-        ["isolation", "leftovers", "ports", "sockets", "both", "files", "repository"];
+    const NAMES: [&str; 6] = ["isolation", "leftovers", "ports", "low", "files", "repository"];
 
     fn support(kind: usize, name: &str) -> Support {
         match kind {
@@ -116,40 +111,33 @@ mod tests {
     /// Each kind of support for each protection, with each kind of policy.
     #[test]
     fn nothing_that_is_needed_falls_short_without_a_word() {
-        let open = || Network::Open { closed: vec![] };
-        let listed = |local_servers| Network::Listed { domains: vec![], local_servers };
-        let none = LocalServers::default;
+        let with = |sites, servers| Network { sites, servers, closed: vec![] };
+        let public = |servers| with(Sites::Public, servers);
+        let listed = |servers| with(Sites::Listed(vec![]), servers);
         let settings = || vec![Access::KeepAll("/app/.vscode".into())];
         let no_git = || vec![Access::KeepAll("/app/.git".into())];
         // The network, the files, and which protections a run needs then.
         let policies = [
-            (open(), vec![], "isolation leftovers ports sockets"),
-            (open(), settings(), "isolation leftovers ports sockets files"),
-            (open(), no_git(), "isolation leftovers ports sockets files repository"),
-            (listed(none()), settings(), "isolation leftovers files"),
-            (listed(LocalServers::All), vec![], "isolation leftovers both"),
-            (
-                listed(LocalServers::Only(vec![1])),
-                no_git(),
-                "isolation leftovers both files repository",
-            ),
+            (public(vec![1024]), vec![], "isolation leftovers ports"),
+            (public(vec![1023]), no_git(), "isolation leftovers ports low files repository"),
+            (listed(vec![]), vec![], "isolation leftovers"),
+            (listed(vec![5432, 80]), settings(), "isolation leftovers low files"),
         ];
         for (network, files, needed) in policies {
             let policy = Policy::example(network, files);
-            for code in 0..4usize.pow(7) {
+            for code in 0..4usize.pow(6) {
                 let kind = |i: usize| code / 4usize.pow(i as u32) % 4;
                 let at = |i: usize| support(kind(i), NAMES[i]);
                 let capabilities = Capabilities {
                     isolation: at(0),
                     leftovers: at(1),
                     local_servers: at(2),
-                    abstract_sockets: at(3),
-                    listed_and_local: at(4),
-                    kept_files: at(5),
-                    repository_place: at(6),
+                    low_ports: at(3),
+                    kept_files: at(4),
+                    repository_place: at(5),
                 };
                 let of = |wanted: usize| -> Vec<&str> {
-                    (0..7)
+                    (0..6)
                         .filter(|i| kind(*i) == wanted && needed.split(' ').any(|n| n == NAMES[*i]))
                         .map(|i| NAMES[i])
                         .collect()

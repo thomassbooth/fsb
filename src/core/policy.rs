@@ -135,18 +135,29 @@ pub enum Access {
     KeepAll(PathBuf),
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Network {
-    /// Any address, but not on these ports: programs on this machine listen on them.
-    Open { closed: Vec<u16> },
-    /// Only HTTPS to these domains, and this machine's servers if they are allowed.
-    Listed { domains: Vec<String>, local_servers: LocalServers },
+/// What can be reached. All of it is through fsb: there is no direct way out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Network {
+    pub sites: Sites,
+    /// Ports of this machine's servers that are open to the sandbox.
+    pub servers: Vec<u16>,
+    /// Those of the others that run now, for a system where all have to be named.
+    pub closed: Vec<u16>,
 }
 
-/// The servers on this machine that it may connect to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sites {
+    /// Any public address, on any port.
+    Public,
+    /// Only HTTPS to these domains.
+    Listed(Vec<String>),
+}
+
+/// The servers on this machine that were asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LocalServers {
     Only(Vec<u16>),
+    /// All that run when fsb starts.
     All,
 }
 
@@ -175,26 +186,16 @@ impl fmt::Display for Policy {
                 Access::KeepAll(path) => line("keep", &path.display())?,
             }
         }
-        match &self.network {
-            Network::Open { closed } => {
-                line("network", &"any address")?;
-                for port in closed {
-                    line("closed", &format_args!("port {port}"))?;
-                }
-            }
-            Network::Listed { domains, local_servers } => {
+        match &self.network.sites {
+            Sites::Public => line("network", &"any public address, through fsb's proxy")?,
+            Sites::Listed(domains) => {
                 for domain in domains {
-                    line("network", domain)?;
-                }
-                match local_servers {
-                    LocalServers::All => line("network", &"all servers on this machine")?,
-                    LocalServers::Only(ports) => {
-                        for port in ports {
-                            line("network", &format_args!("port {port} of this machine"))?;
-                        }
-                    }
+                    line("network", &format_args!("{domain}, through fsb's proxy"))?;
                 }
             }
+        }
+        for port in &self.network.servers {
+            line("network", &format_args!("port {port} of this machine"))?;
         }
         // Only the names: a value can be a secret, and this is made to be shown.
         for name in self.env.keys() {

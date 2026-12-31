@@ -11,7 +11,7 @@ use crate::core::{Policy, Result};
 
 pub struct Seatbelt {
     env: Vec<(&'static str, OsString)>,
-    proxy_port: Option<u16>,
+    proxy_port: u16,
 }
 
 impl SandboxBackend for Seatbelt {
@@ -29,7 +29,7 @@ impl SandboxBackend for Seatbelt {
         terminal: Option<&Path>,
         command: &[OsString],
     ) -> Result<Command> {
-        let profile = profile(policy, terminal, &redirected(), self.proxy_port)?;
+        let profile = profile(policy, terminal, &redirected(), self.proxy_port);
         let mut sandboxed = Command::new("/usr/bin/sandbox-exec");
         sandboxed.arg("-p").arg(profile).arg("--").args(command);
         Ok(sandboxed)

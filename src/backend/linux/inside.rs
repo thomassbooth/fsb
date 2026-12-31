@@ -10,15 +10,16 @@ use std::process::Command;
 use super::link;
 use crate::core::Result;
 
-/// Takes `[PORT SOCKET] -- COMMAND [ARGS...]`, with the first two if there is a proxy.
+/// Takes `FOLDER PORT... -- COMMAND [ARGS...]`, with the folder that `link` made.
 pub fn inside() -> Result<Infallible> {
     let mut args = env::args_os().skip(1);
-    let first = args.next().ok_or("no command")?;
-    if first != "--" {
-        let port = first.to_str().and_then(|port| port.parse().ok()).ok_or("no port")?;
-        link::listen(port, PathBuf::from(args.next().ok_or("no socket")?))?;
-        args.next(); // the --
-    }
+    let folder = PathBuf::from(args.next().ok_or("no folder")?);
+    let ports: Option<Vec<u16>> = args
+        .by_ref()
+        .take_while(|arg| arg != "--")
+        .map(|port| port.to_str()?.parse().ok())
+        .collect();
+    link::listen(&folder, &ports.ok_or("no port")?)?;
     take_terminal()?;
     Err(Command::new(args.next().ok_or("no command")?).args(args).exec().into())
 }

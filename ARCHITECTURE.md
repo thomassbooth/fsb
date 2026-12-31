@@ -13,7 +13,7 @@ with. Let it run, and limit the damage to the one project it was started in.
 | 1 | Opens a terminal, or runs any command, on macOS and Linux, without a VM, Docker, a daemon or root. |
 | 2 | Only the project, the project's own home and the system's tools can be reached. The project is edited live. |
 | 3 | What runs outside by itself cannot be changed: git's hooks and config, settings of editors and coding agents. |
-| 4 | Any public address can be reached. This machine's servers and the local network cannot. Until step 5, the local network can. |
+| 4 | Any public address can be reached. This machine's servers and the local network cannot. |
 | 5 | One project cannot affect another: each has a home of its own. |
 | 6 | Nothing is left running or behind, even if fsb is killed. |
 | 7 | If a rule cannot be enforced, fsb does not start. If it is weaker on a system, fsb can say so. |
@@ -95,6 +95,7 @@ src/
 
   platform/          the machine -> Facts and Capabilities; reads, never changes
     facts.rs         the project, its repository, the command
+    networks.rs      the networks this machine is part of
     macos/  linux/   tools and paths, and detection.rs
 
   execution/         supervises a run, outside the sandbox
@@ -106,7 +107,7 @@ src/
   backend/           holds a run to its policy
     mod.rs           the SandboxBackend trait
     macos/           seatbelt.rs  profile.rs
-    linux/           bubblewrap.rs  landlock.rs  guard.rs  place.rs  link.rs  inside.rs
+    linux/           bubblewrap.rs  guard.rs  place.rs  link.rs  inside.rs
 
 tests/               filesystem.rs  homes.rs  networking.rs  lifecycle.rs  security.rs
 ```
@@ -133,7 +134,7 @@ tests/               filesystem.rs  homes.rs  networking.rs  lifecycle.rs  secur
 
 One interface does not fit each mechanism, and none is made for it. A backend is a whole
 way to hold a run to its policy, and is free to combine what it needs: the one for Linux
-uses bubblewrap, Landlock, a guard for files and a link to the proxy together.
+uses bubblewrap, a guard for files, and links to the proxy and to allowed servers together.
 
 On Linux bubblewrap starts first, and the command only inside it. So a part of fsb goes in
 with it (`inside.rs`): it gives the command the terminal, and then becomes the command. If
@@ -150,8 +151,7 @@ command that locks itself in, and says at the end what it had to remove.
 
 ### An example
 
-`fsb claude`, in a checkout of this repository at `~/Projects/floe-sandbox`, as it will be
-after step 5. Until then the network is open, but for the ports in use on this machine:
+`fsb claude`, in a checkout of this repository at `~/Projects/floe-sandbox`:
 
 ```
 command   /opt/homebrew/bin/claude
@@ -198,17 +198,13 @@ one, runs a key that begins with "!" as a command.
 
 ## How each system enforces it
 
-What is marked with * is how `--only-listed` works today, and how all runs will after step 5.
-Until then, a run without it connects directly, and Landlock on Linux and Seatbelt on macOS
-close the ports of the servers that ran before.
-
 | | Linux | macOS |
 |---|---|---|
 | Files | a mount namespace: others do not exist | Seatbelt: others are denied |
 | Kept files that do not exist yet | removed as soon as they are made | cannot be made |
 | A `.git` where there is none | an empty folder holds its place, read-only inside | cannot be made |
-| Public internet * | an empty network namespace, with a socket to the proxy | direct connections are denied, but for this machine |
-| This machine's servers * | not in the network namespace | those that ran before are denied, by port |
+| Public internet | an empty network namespace, with a socket to the proxy | direct connections are denied, but for this machine |
+| This machine's servers | not in the network namespace: a socket leads to each that is allowed | those that ran before are denied, by port |
 | Processes | a PID namespace: all end with the first one | found and killed by fsb |
 
 ### Where it is weaker
@@ -225,8 +221,10 @@ close the ports of the servers that ran before.
   and an editor that looks for repositories by itself could open one during the run.
 - **Both:** the names of this machine's accounts can be read, as many tools look up their
   user in `/etc/passwd`.
-- **Both, with the proxy:** programs that ignore proxy settings have no internet. That includes git over
-  SSH, and anything over UDP.
+- **Both:** programs that ignore proxy settings have no internet. That includes git over SSH,
+  most database programs, and anything over UDP.
+- **Linux:** the sandbox's servers cannot be opened from outside, such as a dev server in a
+  browser. Nor can `--local` open a port below 1024, on which only root could listen inside.
 
 ### Capabilities
 
@@ -243,9 +241,15 @@ that with what the policy needs. Nothing is ever weaker without a word:
 A new protection gets a field in `Capabilities`. `compare` takes that apart field by field,
 so it does not compile until the new one is in it.
 
-On Linux before 6.12, sockets without a file cannot be closed while the network is open.
-Through one of the display's, the sandbox could read what you type. So fsb does not start if
-the display or a program of yours has one, and `--only-listed` works all the same.
+### The proxy
+
+It is the only way out, so what it connects to is what can be reached. It looks a name up,
+checks each address, and connects to the very address that it checked, as a name can lead
+somewhere else a moment later. It refuses addresses that are not public, and all networks
+that this machine is part of: with IPv6, a machine at home often has a public address.
+
+`--only-listed` allows only HTTPS to the listed sites. On macOS it also closes `localhost`
+but for the proxy and `--local`, where a run without it closes only the ports in use.
 
 ## Tests
 
@@ -262,7 +266,7 @@ fsb works after each step.
 2. Done: this layout, with Seatbelt and bubblewrap behind `SandboxBackend`.
 3. Done: capabilities. fsb says where it protects less, or does not start.
 4. seccomp on Linux, to block system calls that few programs need.
-5. A home for each project: done. Still to do: all traffic through the proxy.
+5. Done: a home for each project, and all traffic through the proxy.
 6. The namespace backend, chosen with an option while it is new. When the same escape
    tests pass on both Linux backends, it is the default and bubblewrap goes.
 7. Limits on time, memory and CPU. Linux can enforce them; macOS can only watch and stop.
@@ -274,7 +278,8 @@ home folder: in the project, the command could loosen its own sandbox for the ne
 
 1. **Does `--clone` stay as the way to review changes first?** It leaves out uncommitted
    changes today.
-2. **What about `--local` without a port?** An empty network namespace can pass on named
-   ports, but not all of them.
-3. **Should fsb hide secrets in the project, such as `.env`?** Hiding them by default would
+2. **How to open a dev server in the browser on Linux?** The sandbox has a network of its own.
+   An option could name a port to lead out.
+3. **How to reach a database on another machine?** An option could name one address.
+4. **Should fsb hide secrets in the project, such as `.env`?** Hiding them by default would
    break many programs that run in it.

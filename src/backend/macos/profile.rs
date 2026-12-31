@@ -2,7 +2,7 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use crate::core::{Access, LocalServers, Network, Policy, Result};
+use crate::core::{Access, Network, Policy, Sites};
 
 /// Homebrew is in /usr/local on Intel, where its `var` and `etc` are the user's own too.
 const HOMEBREW_ON_INTEL: &str = r##"(deny file-read* (subpath "/usr/local/var") (subpath "/usr/local/etc"))
@@ -17,8 +17,8 @@ pub fn profile(
     policy: &Policy,
     terminal: Option<&Path>,
     streams: &[PathBuf],
-    proxy_port: Option<u16>,
-) -> Result<String> {
+    proxy_port: u16,
+) -> String {
     // File watching shows only what may be read: macOS checks each folder that is watched.
     let mut out = String::from(
         r##"(version 1)
@@ -46,8 +46,8 @@ pub fn profile(
         writeln!(out, "(allow file-read* file-write* file-ioctl (literal {}))", quote(path))
             .unwrap();
     }
-    add_network(&mut out, &policy.network, proxy_port)?;
-    Ok(out)
+    add_network(&mut out, &policy.network, proxy_port);
+    out
 }
 
 fn add_files(out: &mut String, files: impl Iterator<Item = Access>) {
@@ -65,35 +65,21 @@ fn add_files(out: &mut String, files: impl Iterator<Item = Access>) {
     }
 }
 
-fn add_network(out: &mut String, network: &Network, proxy_port: Option<u16>) -> Result<()> {
-    match network {
-        Network::Open { closed } => {
-            out.push_str(
-                r#"(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))
-(allow network-bind network-inbound (local ip))
-"#,
-            );
-            for port in closed {
-                // On any machine: with more than one port, rules for "localhost" let
-                // some connections to this one through.
-                writeln!(out, "(deny network-outbound (remote ip \"*:{port}\"))").unwrap();
-            }
-        }
-        Network::Listed { local_servers, .. } => {
-            let proxy = proxy_port.ok_or("no way to the proxy")?;
-            out.push_str("(allow network-bind network-inbound (local ip \"localhost:*\"))\n");
-            let ports = match local_servers {
-                LocalServers::All => vec!["*".into()],
-                LocalServers::Only(ports) => {
-                    ports.iter().chain([&proxy]).map(u16::to_string).collect()
-                }
-            };
-            for port in ports {
-                writeln!(out, "(allow network-outbound (remote ip \"localhost:{port}\"))").unwrap();
-            }
+fn add_network(out: &mut String, network: &Network, proxy_port: u16) {
+    out.push_str("(allow network-bind network-inbound (local ip))\n");
+    if network.sites == Sites::Public {
+        // The sandbox has no localhost of its own, so its servers are among the user's: those
+        // that it may not reach have to be named.
+        out.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
+        for port in &network.closed {
+            // On any machine: with more than one port, rules for "localhost" let some
+            // connections to this one through.
+            writeln!(out, "(deny network-outbound (remote ip \"*:{port}\"))").unwrap();
         }
     }
-    Ok(())
+    for port in network.servers.iter().chain([&proxy_port]) {
+        writeln!(out, "(allow network-outbound (remote ip \"localhost:{port}\"))").unwrap();
+    }
 }
 
 /// Resolving a path needs metadata, but not contents, of each folder above it.
