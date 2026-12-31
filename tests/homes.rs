@@ -4,7 +4,7 @@ mod common;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use common::{Repo, project_folder, text};
 
@@ -22,8 +22,8 @@ impl User {
     }
 
     fn run(&self, project: &Repo, script: &str) -> String {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fsb"));
-        command.args(["--only-listed", "--", "sh", "-c", script]).current_dir(&project.0);
+        let mut command = project.fsb();
+        command.args(["--only-listed", "--", "sh", "-c", script]);
         text(&command.env("HOME", &self.0.0).stdin(Stdio::null()).output().unwrap())
     }
 }

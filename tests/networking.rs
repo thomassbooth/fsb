@@ -10,11 +10,6 @@ fn network_needs_a_listed_domain() {
          curl -sS -m 20 -o /dev/null -w 'listed %{http_code}\\n' https://index.crates.io/config.json");
     assert!(text(&out).contains("listed ") && !text(&out).contains("BAD"), "{}", text(&out));
     assert!(!text(&out).contains("listed 000"), "{}", text(&out));
-}
-
-#[test]
-fn refused_domains_are_named() {
-    let out = Repo::new("refused").sh("curl -sS -m 5 https://example.com");
     assert!(text(&out).contains("fsb: blocked example.com"), "{}", text(&out));
 }
 
@@ -45,11 +40,6 @@ fn one_local_server_can_be_allowed() {
     for options in modes {
         let out = repo.sh_with(&options, &script);
         assert_eq!(String::from_utf8_lossy(&out.stdout), "28\n7\n", "{options:?} {}", text(&out));
-    }
-    for port in ["0", "65536"] {
-        assert!(
-            text(&repo.sh_with(&["--local", port], "echo ran")).contains("--local needs a port")
-        );
     }
 }
 

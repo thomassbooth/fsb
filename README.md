@@ -6,11 +6,15 @@ always do. There is no VM and no background service. It uses what the system has
 on macOS, and on Linux bubblewrap and Landlock.
 
     cd my-project
-    fsb                   # a terminal in the sandbox
+    fsb                   # a terminal in the sandbox; exit leaves it
     fsb npm test          # or only one command
     fsb --dry-run         # shows what would be allowed, without running anything
+    fsb --help            # all options
 
 ## Install
+
+**There is no release yet, so for now install it [with Rust](#with-rust).** The downloads
+below work from the first release on.
 
 ### macOS
 
@@ -73,7 +77,7 @@ It gets this project and the internet, and nothing else of yours.
 - **Internet:** open. It can run servers of its own, but not reach those that were
   already running on your machine. Their port numbers are closed for other machines too,
   except 22, 80 and 443: fsb says so if one of yours is on those.
-- **Environment:** only basics such as `PATH` and `TERM` are passed in.
+- **Environment:** only basics such as `PATH`, `TERM` and your user name are passed in.
 - **Home:** each project has a home folder of its own, in `~/.fsb/projects`. It lasts, so
   you sign in to a tool once for each project. What a bad package or skill leaves in one
   does not run in another. The worktrees of a repository share theirs.
@@ -98,8 +102,8 @@ For a model on your own machine, open its port, such as Ollama's:
 
     fsb --local 11434
 
-`--local` without a port opens all servers on your machine. `--read PATH` and `--env NAME`
-let it read one path or environment variable more. For something stricter:
+`--local` without a port opens all servers on your machine. `--read PATH` lets it read one
+more file or folder, and `--env NAME` passes one more variable in. For something stricter:
 
 - `--clone` works in a clone, and brings changes back as a branch, `fsb/<id>`. Your
   uncommitted changes are not in it.
@@ -145,15 +149,16 @@ with a folder for each system, and `execution` starts it, waits and cleans up.
 
 ## Tests
 
-`cargo test`, and `tests/linux/run.sh` for Linux from a Mac with Docker.
+`cargo test`, and `tests/linux/run.sh` for Linux from a Mac with Docker. They start real
+sandboxes, each with a made-up home folder, so they do not touch your own `~/.fsb`.
 
 ## Releasing
 
 Set the new version in `Cargo.toml`, run `cargo check` to have it in `Cargo.lock` too, and
-merge that. Then tag it on `main`:
+merge that. Then tag it on `main`, with that version in place of `X.Y.Z`:
 
-    git tag v0.1.0
-    git push origin v0.1.0
+    git tag vX.Y.Z
+    git push origin vX.Y.Z
 
 GitHub tests fsb on macOS and Linux, on Intel and ARM, and publishes the four packages
 with their checksums if all pass. Nothing else is built or tested there, so run the tests on

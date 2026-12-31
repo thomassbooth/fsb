@@ -24,7 +24,8 @@ Code for one system is not even compiled on the other, so run both when you chan
 something they share.
 
 The tests start real sandboxes. On macOS one cannot be inside another, so run them outside
-fsb and outside an agent's own sandbox.
+fsb and outside an agent's own sandbox. Start fsb in a test with `Repo::fsb`, which gives
+it a made-up home folder: with your own, your settings would be part of the test.
 
 ## Before you call a change done
 
@@ -36,9 +37,10 @@ have a skill, do what its line says by hand.
   small input against it, plant bugs to see them caught, then drop the examples that are
   now covered.
 - **You changed something where order matters**, such as `lifecycle`, `watchdog`, `guard`,
-  `place`, `link`,
-  starting, stopping, cleanup or shared logins: use `model-check`. Try every order of
-  events, with a crash at each step.
+  `place`, `link`, `home`, starting, stopping or cleanup: use `model-check`. Try every
+  order of events, with a crash at each step.
+
+Load the skills again for each new piece of work: what you remember of them is not enough.
 
 ## Rules
 

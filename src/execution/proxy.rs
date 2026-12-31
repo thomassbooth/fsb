@@ -161,25 +161,46 @@ mod tests {
         assert_eq!(connect_host("GET http://github.com/ HTTP/1.1\r\n"), None);
     }
 
+    /// Both ends of each range that is not the internet, and the addresses around it.
     #[test]
     fn local_addresses_are_not_public() {
-        for ip in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "192.168.1.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "0.0.0.0",
-            "::1",
-            "fe80::1",
-            "fd00::1",
-            "::ffff:127.0.0.1",
-            "2002:7f00:1::",
-            "64:ff9b::7f00:1",
-        ] {
+        const RANGES: [(&str, &str); 9] = [
+            ("0.0.0.0", "0.255.255.255"),
+            ("10.0.0.0", "10.255.255.255"),
+            ("100.64.0.0", "100.127.255.255"),
+            ("127.0.0.0", "127.255.255.255"),
+            ("169.254.0.0", "169.254.255.255"),
+            ("172.16.0.0", "172.31.255.255"),
+            ("192.168.0.0", "192.168.255.255"),
+            ("198.18.0.0", "198.19.255.255"),
+            ("224.0.0.0", "255.255.255.255"),
+        ];
+        let number = |ip: &str| u32::from(ip.parse::<Ipv4Addr>().unwrap());
+        let public = |ip: u32| is_public(Ipv4Addr::from(ip).into());
+        for (first, last) in RANGES {
+            let (from, to) = (number(first), number(last));
+            for ip in [from, from + 1, from + (to - from) / 2, to - 1, to] {
+                assert!(!public(ip), "{}", Ipv4Addr::from(ip));
+                // Written as IPv6, in each way that leads to the same machine.
+                let [a, b] = [(ip >> 16) as u16, ip as u16];
+                for v6 in [
+                    [0, 0, 0, 0, 0, 0, a, b],
+                    [0, 0, 0, 0, 0, 0xffff, a, b],
+                    [0x64, 0xff9b, 0, 0, 0, 0, a, b],
+                    [0x2002, a, b, 0, 0, 0, 0, 1],
+                    [0x2001, 0, 1, 1, 0, 0, !a, !b],
+                ] {
+                    assert!(!is_public(IpAddr::from(v6)), "{:?}", IpAddr::from(v6));
+                }
+            }
+            for ip in [from.checked_sub(1), to.checked_add(1)].into_iter().flatten() {
+                assert!(public(ip), "{}", Ipv4Addr::from(ip));
+            }
+        }
+        for ip in ["::1", "::", "fe80::1", "fc00::1", "fdff::1", "ff02::1"] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["1.1.1.1", "2606:4700:4700::1111"] {
+        for ip in ["1.1.1.1", "2606:4700:4700::1111", "2001:4860:4860::8888"] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
     }

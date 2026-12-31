@@ -28,7 +28,9 @@ fn git_config_from_the_sandbox_stays_in_the_sandbox() {
          git config core.fsmonitor \"$PWD/../evil\"; cp ../evil .git/hooks/post-commit; echo a > a",
         mark.display()
     );
-    repo.sh(&script);
+    let out = repo.sh(&script);
+    // The work came back, so git did run on what the sandbox left.
+    assert_ne!(repo.git(&["branch", "--list", "fsb/*"]), "", "{}", text(&out));
     assert!(!mark.exists());
 }
 
@@ -62,6 +64,7 @@ fn here_works_in_a_worktree() {
     repo.git(&["worktree", "add", "-q", "tree", "-b", "topic"]);
     let config = fs::read(repo.0.join(".git/config")).unwrap();
     let tree = Repo(repo.0.join("tree"));
+    fs::create_dir(tree.home()).unwrap();
     let link = fs::read(tree.0.join(".git")).unwrap();
     let out = tree.sh_with(&[], &format!("echo a > a; git add a; git -c user.name=t -c user.email=t@localhost commit -qm agent; \
         touch ../outside; D=$(git rev-parse --git-dir); echo x > \"$D/commondir\"; echo x > \"$D/gitdir\"; echo x > .git; \
@@ -90,9 +93,9 @@ fn a_repository_cannot_be_planted_where_there_is_none() {
 #[test]
 fn a_repository_that_the_user_makes_meanwhile_is_kept() {
     let folder = plain("meanwhile");
-    let mut fsb = Command::new(env!("CARGO_BIN_EXE_fsb"))
+    let mut fsb = folder
+        .fsb()
         .args(["--", "sh", "-c", "echo ready; read line"])
-        .current_dir(&folder.0)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -143,7 +146,8 @@ fn does_not_start_where_the_sandbox_could_make_the_first_repository() {
     assert!(text(&out).contains("make it writable"), "{}", text(&out));
     assert!(!folder.0.join(".git").exists());
     // A folder that is not yours cannot be changed by the sandbox either.
-    let out = Command::new(env!("CARGO_BIN_EXE_fsb"))
+    let out = folder
+        .fsb()
         .args(["--", "sh", "-c", "mkdir .git; echo STARTED"])
         .current_dir("/usr/share")
         .output()

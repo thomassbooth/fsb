@@ -13,7 +13,7 @@ with. Let it run, and limit the damage to the one project it was started in.
 | 1 | Opens a terminal, or runs any command, on macOS and Linux, without a VM, Docker, a daemon or root. |
 | 2 | Only the project, the project's own home and the system's tools can be reached. The project is edited live. |
 | 3 | What runs outside by itself cannot be changed: git's hooks and config, settings of editors and coding agents. |
-| 4 | Any public address can be reached. This machine's servers and the local network cannot. |
+| 4 | Any public address can be reached. This machine's servers and the local network cannot. Until step 5, the local network can. |
 | 5 | One project cannot affect another: each has a home of its own. |
 | 6 | Nothing is left running or behind, even if fsb is killed. |
 | 7 | If a rule cannot be enforced, fsb does not start. If it is weaker on a system, fsb can say so. |
@@ -146,7 +146,8 @@ command that locks itself in, and says at the end what it had to remove.
 
 ### An example
 
-`fsb claude`, in a checkout of this repository at `~/Projects/floe-sandbox`:
+`fsb claude`, in a checkout of this repository at `~/Projects/floe-sandbox`, as it will be
+after step 5. Until then the network is open, but for the ports in use on this machine:
 
 ```
 command   /opt/homebrew/bin/claude
@@ -162,7 +163,7 @@ keep      .vscode  .idea  .envrc  .mcp.json  .codex  .cursor  .gemini
 keep      .claude itself, and .claude/{settings.json,settings.local.json,hooks}
 
 network   any public address, through the proxy
-env       PATH, TERM, LANG and the like, and the git author
+env       PATH, TERM, LANG, USER and the like, and the git author
 ```
 
 Your SSH keys, Keychain, other projects and the rest of your home are not named, so they
@@ -193,13 +194,17 @@ one, runs a key that begins with "!" as a command.
 
 ## How each system enforces it
 
+What is marked with * is how `--only-listed` works today, and how all runs will after step 5.
+Until then, a run without it connects directly, and Landlock on Linux and Seatbelt on macOS
+close the ports of the servers that ran before.
+
 | | Linux | macOS |
 |---|---|---|
 | Files | a mount namespace: others do not exist | Seatbelt: others are denied |
 | Kept files that do not exist yet | removed as soon as they are made | cannot be made |
 | A `.git` where there is none | an empty folder holds its place, read-only inside | cannot be made |
-| Public internet | an empty network namespace, with a socket to the proxy | direct connections are denied, but for this machine |
-| This machine's servers | not in the network namespace | those that ran before are denied, by port |
+| Public internet * | an empty network namespace, with a socket to the proxy | direct connections are denied, but for this machine |
+| This machine's servers * | not in the network namespace | those that ran before are denied, by port |
 | Processes | a PID namespace: all end with the first one | found and killed by fsb |
 
 ### Where it is weaker
@@ -216,7 +221,7 @@ one, runs a key that begins with "!" as a command.
   and an editor that looks for repositories by itself could open one during the run.
 - **Both:** the names of this machine's accounts can be read, as many tools look up their
   user in `/etc/passwd`.
-- **Both:** programs that ignore proxy settings have no internet. That includes git over
+- **Both, with the proxy:** programs that ignore proxy settings have no internet. That includes git over
   SSH, and anything over UDP.
 
 ### Capabilities
@@ -242,7 +247,8 @@ the display or a program of yours has one, and `--only-listed` works all the sam
 
 - `core/`: fast unit tests from `Facts` to `Policy`, on any system.
 - `tests/`: the real program as a user runs it, with real attempts to escape. The same
-  ones for each backend: a fake kernel would prove nothing.
+  ones for each backend: a fake kernel would prove nothing. Each project of a test has a
+  made-up home folder with it, so the user's own is neither read nor changed.
 
 ## Build order
 
@@ -252,7 +258,7 @@ fsb works after each step.
 2. Done: this layout, with Seatbelt and bubblewrap behind `SandboxBackend`.
 3. Done: capabilities. fsb says where it protects less, or does not start.
 4. seccomp on Linux, to block system calls that few programs need.
-5. A home for each project: done. All traffic through the proxy.
+5. A home for each project: done. Still to do: all traffic through the proxy.
 6. The namespace backend, chosen with an option while it is new. When the same escape
    tests pass on both Linux backends, it is the default and bubblewrap goes.
 7. Limits on time, memory and CPU. Linux can enforce them; macOS can only watch and stop.
