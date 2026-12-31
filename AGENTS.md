@@ -1,7 +1,7 @@
 # Working on fsb
 
-fsb runs coding agents, or any other command, so that hostile code in them can harm only
-the project they were started in. It is one Rust program for macOS and Linux.
+fsb opens a terminal, or runs a command such as a coding agent, so that hostile code in it
+can harm only the project it was started in. It is one Rust program for macOS and Linux.
 
 - [README.md](README.md): what fsb does today.
 - [ARCHITECTURE.md](ARCHITECTURE.md): the design, and what is still to be built. Read it before
@@ -60,8 +60,7 @@ have a skill, do what its line says by hand.
 - Each `unsafe` block has a `// SAFETY:` comment that says why it is sound.
 - Between `fork` and `exec`, call only async-signal-safe functions, unless the process has
   a single thread: no allocation and no locks.
-- fsb works with any agent. What is special to one belongs with the other facts about
-  agents, not in the code that runs it.
+- fsb is a sandbox for any command. Do not add what is special to one tool.
 
 **Words**
 

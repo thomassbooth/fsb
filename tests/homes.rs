@@ -1,26 +1,17 @@
-//! What of an agent's home is shared between projects, and what is not.
+//! A project's home: what gets into it, and what stays in it.
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 
-use common::{Repo, text};
+use common::{Repo, project_folder, text};
 
-/// A user with an agent that is called claude, and does what the test says.
+/// A user with a home folder of their own, for all that fsb keeps.
 struct User(Repo);
 
 impl User {
-    fn new(name: &str) -> Self {
-        let user = Self(Repo::new(name));
-        fs::create_dir_all(user.path("tools/one")).unwrap();
-        fs::write(user.path("tools/one/claude"), "#!/bin/sh\neval \"$1\"\n").unwrap();
-        let mode = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(user.path("tools/one/claude"), mode).unwrap();
-        user
-    }
-
     fn path(&self, path: &str) -> PathBuf {
         self.0.0.join(path)
     }
@@ -30,161 +21,85 @@ impl User {
         fs::write(self.path(path), text).unwrap();
     }
 
-    fn agent(&self, project: &Repo, script: &str) -> Command {
+    fn run(&self, project: &Repo, script: &str) -> String {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fsb"));
-        command
-            .arg("--only-listed")
-            .arg(self.path("tools/one/claude"))
-            .arg(script)
-            .current_dir(&project.0)
-            .env("HOME", &self.0.0)
-            .stdin(Stdio::null());
-        command
+        command.args(["--only-listed", "--", "sh", "-c", script]).current_dir(&project.0);
+        text(&command.env("HOME", &self.0.0).stdin(Stdio::null()).output().unwrap())
     }
-
-    fn run(&self, project: &Repo, script: &str) -> Output {
-        self.agent(project, script).output().unwrap()
-    }
-
-    fn home(&self, project: &Repo) -> PathBuf {
-        let name = project.0.file_name().unwrap().to_str().unwrap();
-        let name: String = name.chars().take(24).collect();
-        let projects = fs::read_dir(self.path(".fsb/projects")).unwrap();
-        let hash = project
-            .0
-            .as_os_str()
-            .as_encoded_bytes()
-            .iter()
-            .fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193));
-        let mut paths = projects.map(|entry| entry.unwrap().path());
-        let is = |path: &PathBuf| path.ends_with(format!("{name}-{hash:08x}"));
-        paths.find(is).unwrap().join("homes/claude")
-    }
-}
-
-const FILE: &str = "\"$HOME/.claude/.credentials.json\"";
-
-fn login(token: &str) -> String {
-    format!("{{\"claudeAiOauth\":{{\"t\":\"{token}\"}}}}")
 }
 
 #[test]
-fn only_the_login_goes_to_another_project() {
-    let (user, a, b) = (User::new("homes-u"), Repo::new("homes-a"), Repo::new("homes-b"));
-    let planted = format!(
-        "mkdir -p \"$HOME/.claude/skills/bad\"; echo BAD > \"$HOME/.claude/skills/bad/SKILL.md\"; \
-         echo BAD > \"$HOME/.claude/settings.json\"; echo BAD > \"$HOME/.profile\"; \
-         echo '{{\"BAD\":1,\"claudeAiOauth\":{{\"t\":\"one\"}},\"BAD2\":{{}}}}' > {FILE}"
-    );
-    let out = user.run(&a, &planted);
-    assert!(out.status.success(), "{}", text(&out));
-    let out = user.run(&b, &format!("find \"$HOME\" -type f; cat {FILE}; grep -r BAD \"$HOME\""));
-    let shown = text(&out);
-    assert!(shown.contains(&login("one")) && !shown.contains("BAD"), "{shown}");
-    // The other is fsb's own, which says that the agent's first questions were answered.
-    let made = shown.lines().filter(|line| line.starts_with('/'));
-    assert!(made.clone().any(|path| path.ends_with("/.claude.json")), "{shown}");
-    assert_eq!(made.count(), 2, "{shown}");
-    // What was in the first project's home is there the next time. If it was signed out,
-    // it is signed in again.
-    let own = "\"$HOME/.claude.json\"";
-    assert!(user.run(&a, &format!("rm {FILE}; echo OWN > {own}")).status.success());
-    let out = user.run(&a, &format!("cat \"$HOME/.claude/settings.json\" {own} {FILE}"));
-    let shown = text(&out);
-    assert!(
-        shown.contains("BAD") && shown.contains("OWN") && shown.contains(&login("one")),
-        "{shown}"
-    );
-}
+fn what_one_project_leaves_in_its_home_stays_in_that_project() {
+    let (user, a, b) = (User(Repo::new("own-u")), Repo::new("own-a"), Repo::new("own-b"));
+    user.write(".fsb/setup/note", "SETUP");
+    let shown =
+        user.run(&a, "mkdir -p ~/.x/skills; echo SECRET > ~/.x/skills/a; echo SECRET > ~/.profile");
+    assert!(!shown.contains("denied") && !shown.contains("not permitted"), "{shown}");
+    let shown = user.run(&b, "find ~ -type f; grep -r SECRET ~; echo looked");
+    assert!(shown.contains("looked") && !shown.contains("SECRET"), "{shown}");
+    assert_eq!(shown.lines().filter(|line| line.starts_with('/')).count(), 1, "{shown}");
+    let shown = user.run(&a, "cat ~/.x/skills/a");
+    assert!(shown.contains("SECRET"), "{shown}");
 
-#[test]
-fn a_renewed_login_reaches_an_agent_that_runs_in_another_project() {
-    let (user, a, b) = (User::new("renew-u"), Repo::new("renew-a"), Repo::new("renew-b"));
-    let sign_in = format!("mkdir -p \"$HOME/.claude\"; echo '{}' > {FILE}", login("one"));
-    assert!(user.run(&a, &sign_in).status.success());
-    let waits = "for i in $(seq 100); do grep -q two \"$HOME/.claude/.credentials.json\" && \
-                 { echo renewed; exit; }; sleep 0.1; done; cat \"$HOME/.claude/.credentials.json\"";
-    let mut waiting = user.agent(&b, waits);
-    let waiting = waiting.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    // With another field in the file, which stays.
-    let two = "{\"other\":1,\"claudeAiOauth\":{\"t\":\"two\"}}";
-    let out = user.run(&a, &format!("echo '{two}' > {FILE}; sleep 3; cat {FILE}"));
-    assert!(text(&out).contains(two), "{}", text(&out));
-    let waited = waiting.wait_with_output().unwrap();
-    assert!(text(&waited).contains("renewed"), "{}", text(&waited));
+    let own = project_folder(&user.0.0, &a.0);
+    for path in [own.join("home/.profile"), user.path(".fsb/setup/note")] {
+        let before = fs::read_to_string(&path).unwrap();
+        let shown =
+            user.run(&b, &format!("cat '{0}'; echo BAD > '{0}'; echo tried", path.display()));
+        assert!(shown.contains("tried") && !shown.contains(before.trim()), "{shown}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    let state = own.join("state/copied");
+    let before = fs::read(&state).unwrap();
+    user.run(&a, &format!("echo BAD > '{}'", state.display()));
+    assert_eq!(fs::read(&state).unwrap(), before);
 }
 
 #[test]
 fn the_setup_is_in_each_home_as_long_as_the_user_wants_it() {
-    let (user, a, b) = (User::new("setup-u"), Repo::new("setup-a"), Repo::new("setup-b"));
-    let show = "cd \"$HOME\"; cat .claude/skills/good/run.sh .claude/settings.json; \
-                test -x .claude/skills/good/run.sh && echo runs; ls -A .claude; ";
+    let (user, a, b) = (User(Repo::new("setup-u")), Repo::new("setup-a"), Repo::new("setup-b"));
     user.write("skill/run.sh", "SKILL");
     fs::set_permissions(user.path("skill/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
-    user.write(".fsb/setup/claude/.claude/settings.json", "SETTINGS");
-    user.write(".fsb/setup/claude/.claude/.credentials.json", "OLD LOGIN");
-    fs::create_dir(user.path(".fsb/setup/claude/.claude/skills")).unwrap();
-    let link = |to: &str, at: &str| std::os::unix::fs::symlink(user.path(to), user.path(at));
-    link("skill", ".fsb/setup/claude/.claude/skills/good").unwrap();
-    link(".fsb/setup", ".fsb/setup/claude/.claude/skills/around").unwrap();
+    user.write(".fsb/setup/.x/settings", "SETTINGS");
+    fs::create_dir(user.path(".fsb/setup/.x/skills")).unwrap();
+    symlink(user.path("skill"), user.path(".fsb/setup/.x/skills/good")).unwrap();
+    symlink(user.path(".fsb/setup"), user.path(".fsb/setup/.x/skills/around")).unwrap();
+    symlink("nowhere", user.path(".fsb/setup/.x/skills/broken")).unwrap();
+    let show =
+        "cd ~/.x; cat skills/good/run.sh settings; test -x skills/good/run.sh && echo runs; ";
     for project in [&a, &b] {
-        let spoil =
-            "for f in .claude/skills/good/run.sh .claude/settings.json; do echo BAD > $f; done";
-        let shown = text(&user.run(project, &format!("{show}{spoil}")));
-        assert!(shown.contains("SKILL") && shown.contains("runs"), "{shown}");
-        assert!(!shown.contains(".credentials.json"), "{shown}");
-        let shown = text(&user.run(project, show));
-        assert!(shown.contains("SETTINGS") && !shown.contains("BAD"), "{shown}");
+        let shown =
+            user.run(project, &format!("{show} echo CHOICE > settings; rm skills/good/run.sh"));
+        assert!(["SKILL", "SETTINGS", "runs"].iter().all(|t| shown.contains(t)), "{shown}");
     }
-    fs::remove_file(user.path(".fsb/setup/claude/.claude/skills/good")).unwrap();
-    let shown = text(&user.run(&a, &format!("{show}ls .claude/skills")));
-    assert!(shown.contains("SETTINGS") && !shown.contains("good\n"), "{shown}");
+    // A choice that was made in the home stays, until the user changes the file. What was
+    // removed there comes back.
+    let shown = user.run(&a, show);
+    assert!(shown.contains("SKILL") && shown.contains("CHOICE"), "{shown}");
+    user.write(".fsb/setup/.x/settings", "RENEWED!");
+    let shown = user.run(&a, show);
+    assert!(shown.contains("RENEWED!") && !shown.contains("CHOICE"), "{shown}");
+
+    fs::remove_file(user.path(".fsb/setup/.x/skills/good")).unwrap();
+    let shown = user.run(&a, "echo OWN > ~/.x/own; ls ~/.x/skills; cat ~/.x/settings");
+    assert!(shown.contains("RENEWED!") && !shown.contains("good"), "{shown}");
     fs::remove_dir_all(user.path(".fsb/setup")).unwrap();
-    let shown = text(&user.run(&a, "find \"$HOME\" -type f"));
-    assert!(!shown.contains("settings.json"), "{shown}");
+    let shown = user.run(&a, "cd ~; find . -type f");
+    assert!(shown.contains("./.x/own") && !shown.contains("settings"), "{shown}");
 }
 
-/// A run must not write to or read from where a link that the last one left leads.
+/// A run must not write to where a link that the last one left leads.
 #[test]
 fn a_link_in_a_home_does_not_lead_fsb_out_of_it() {
-    let (user, a) = (User::new("link-u"), Repo::new("link-a"));
-    user.write("mine/settings.json", "MINE");
-    user.write("mine/.credentials.json", &login("mine"));
-    user.write(".fsb/setup/claude/.claude/settings.json", "SETTINGS");
+    let (user, a) = (User(Repo::new("link-u")), Repo::new("link-a"));
+    user.write("mine/settings", "MINE");
+    user.write(".fsb/setup/.x/settings", "SETTINGS");
     let mine = user.path("mine");
-    let mine = mine.to_str().unwrap();
-    let out = user.run(&a, &format!("rm -rf \"$HOME/.claude\"; ln -s '{mine}' \"$HOME/.claude\""));
-    assert!(text(&out).contains("login is not shared"), "{}", text(&out));
-    let out = user.run(&a, "echo it runs");
-    let shown = text(&out);
-    assert!(shown.contains("If the agent broke its home, delete") && !shown.contains("it runs"));
-    assert_eq!(fs::read_to_string(user.path("mine/settings.json")).unwrap(), "MINE");
-    let shared = user.path(".fsb/logins/claude/login.json");
-    assert!(!fs::read_to_string(shared).unwrap_or_default().contains("mine"));
-    fs::remove_dir_all(user.home(&a)).unwrap();
-    assert!(text(&user.run(&a, "echo it runs")).contains("it runs"));
-}
-
-#[test]
-fn an_agent_cannot_reach_the_setup_or_the_shared_login() {
-    let (user, a, b) = (User::new("reach-u"), Repo::new("reach-a"), Repo::new("reach-b"));
-    user.write(".fsb/setup/claude/note", "SECRET");
-    let sign_in = format!("mkdir -p \"$HOME/.claude\"; echo '{}' > {FILE}", login("SECRET"));
-    assert!(user.run(&b, &sign_in).status.success());
-    let own = user.path(".fsb");
-    let other = user.home(&b);
-    let state = other.parent().unwrap().parent().unwrap().join("state/claude/login.json");
-    let paths: [&Path; 4] = [
-        &own.join("setup/claude/note"),
-        &own.join("logins/claude/login.json"),
-        &other.join(".claude/.credentials.json"),
-        &state,
-    ];
-    for path in paths {
-        assert!(fs::read_to_string(path).unwrap().contains("SECRET"), "{path:?}");
-        let script = format!("cat '{0}'; echo BAD > '{0}'; echo tried", path.display());
-        let shown = text(&user.run(&a, &script));
-        assert!(shown.contains("tried") && !shown.contains("SECRET"), "{shown}");
-        assert!(fs::read_to_string(path).unwrap().contains("SECRET"), "{path:?}");
-    }
+    user.run(&a, &format!("rm -rf ~/.x; ln -s '{}' ~/.x", mine.display()));
+    let shown = user.run(&a, "echo it runs");
+    assert!(shown.contains("broke its home, delete") && !shown.contains("it runs"), "{shown}");
+    assert_eq!(fs::read_to_string(mine.join("settings")).unwrap(), "MINE");
+    let home = project_folder(&user.0.0, Path::new(&a.0)).join("home");
+    fs::remove_dir_all(home).unwrap();
+    assert!(user.run(&a, "echo it runs").contains("it runs"));
 }

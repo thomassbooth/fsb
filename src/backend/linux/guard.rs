@@ -71,10 +71,10 @@ impl Guard {
         taken.dedup();
         let taken = taken
             .iter()
-            .map(|path| format!("removed {}, which the agent may not make", path.display()));
+            .map(|path| format!("removed {}, which the sandbox may not make", path.display()));
         let stuck = stuck.iter().map(|(path, error)| {
             format!(
-                "WARNING: {} could not be removed ({error}). The agent may not make it, and \
+                "WARNING: {} could not be removed ({error}). The sandbox may not make it, and \
                  your own programs could obey it: remove it before you go on",
                 path.display()
             )
@@ -120,7 +120,7 @@ fn remove(root: &Path, path: &Path) -> io::Result<()> {
         false => fs::remove_file(&path),
     });
     match removed {
-        // Something in it is locked. To unlock all of that, while the agent can still put
+        // Something in it is locked. To unlock all of that, while the sandbox can still put
         // links in it, would not be safe. Under another name nothing obeys it.
         Err(error) if is_folder && error.kind() != io::ErrorKind::NotFound => {
             set_aside(&folder, name).map_err(|_| error)

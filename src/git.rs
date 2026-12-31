@@ -1,4 +1,4 @@
-//! Runs git as you, outside the sandbox: only for repositories the agent has not changed.
+//! Runs git as you, outside the sandbox: only for repositories the sandbox has not changed.
 use std::path::Path;
 use std::process::Command;
 

@@ -1,4 +1,4 @@
-//! A folder that an agent can write to, used from outside its sandbox. The agent could put
+//! A folder that the sandbox can write to, used from outside its sandbox. The sandbox could put
 //! a link there that leads to your own files, so nothing here ever follows one.
 use std::ffi::{CString, OsStr};
 use std::fs::File;
@@ -13,7 +13,7 @@ const FOLDER: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY;
 pub struct Folder(File);
 
 impl Folder {
-    /// The folders on the way to this one must be out of the agent's reach.
+    /// The folders on the way to this one must be out of the sandbox's reach.
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut options = File::options();
         options.read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);

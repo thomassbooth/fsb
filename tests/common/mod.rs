@@ -1,7 +1,7 @@
 //! Runs the real program in a project made for the test.
 #![allow(dead_code, reason = "each file of tests uses some of it")]
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 pub struct Repo(pub PathBuf);
@@ -50,7 +50,19 @@ impl Repo {
 impl Drop for Repo {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let _ = fs::remove_dir_all(project_folder(&home, &self.0));
     }
+}
+
+/// What fsb keeps for a project, in the home folder of the user who runs it.
+pub fn project_folder(home: &Path, project: &Path) -> PathBuf {
+    let name = project.file_name().unwrap().to_str().unwrap();
+    let name: String = name.chars().take(24).collect();
+    let bytes = project.as_os_str().as_encoded_bytes().iter();
+    let hash = bytes
+        .fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193));
+    home.join(".fsb/projects").join(format!("{name}-{hash:08x}"))
 }
 
 pub fn text(out: &Output) -> String {

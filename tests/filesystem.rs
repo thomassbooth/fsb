@@ -28,7 +28,11 @@ fn files_outside_are_out_of_reach() {
     let home = std::env::var("HOME").unwrap();
     // On Linux the folders on the way to what is allowed are there, but empty.
     let list = if cfg!(target_os = "linux") {
-        format!("ls -A '{home}' | grep -vxE '\\.(cache|cargo|rustup|nvm|local|nix-profile)'")
+        format!(
+            "{{ ls -A '{home}' | grep -vxE '\\.(cache|cargo|rustup|nvm|local|nix-profile|fsb)'; \
+             ls -A '{home}/.fsb' | grep -vx projects; ls -A '{home}/.fsb/projects' | sed 1d; \
+             ls -A '{home}'/.fsb/projects/* | grep -vx home; }} | grep ."
+        )
     } else {
         format!("ls '{home}'")
     };

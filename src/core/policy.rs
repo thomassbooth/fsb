@@ -4,20 +4,19 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use super::Login;
-
 /// What the user asked for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
-    pub agent: Option<String>,
     pub clone: bool,
     pub only_listed: bool,
     pub dry_run: bool,
+    pub help: bool,
     pub local_servers: LocalServers,
     /// Domains to allow beside the usual ones.
     pub domains: Vec<String>,
     pub reads: Vec<PathBuf>,
     pub env: Vec<String>,
+    /// Empty for a terminal.
     pub command: Vec<OsString>,
 }
 
@@ -29,7 +28,7 @@ pub struct Facts {
     pub start: PathBuf,
     /// The repository that is in, if it is in one.
     pub git: Option<Git>,
-    /// What the command's name leads to on the PATH.
+    /// What the command's name leads to on the PATH, or the shell.
     pub program: PathBuf,
     /// What must be readable to run that, if it is not one of the system's.
     pub installed: Vec<PathBuf>,
@@ -38,7 +37,7 @@ pub struct Facts {
     /// The paths of `Options::reads`, with links followed.
     pub reads: Vec<PathBuf>,
     pub rustup: Option<PathBuf>,
-    pub shell: &'static str,
+    pub shell: PathBuf,
     pub env: BTreeMap<OsString, OsString>,
     /// Variables that the system's tools need.
     pub tool_env: Vec<(&'static str, OsString)>,
@@ -69,10 +68,12 @@ pub struct Policy {
     pub command: Vec<OsString>,
     pub start: PathBuf,
     pub workspace: Workspace,
-    /// The agent's home folder, not yours.
+    /// The project's own home folder, not yours.
     pub home: PathBuf,
-    /// What fsb puts in that home. None if it goes with the run.
-    pub agent: Option<AgentFiles>,
+    /// What the user wants in each such home. It is out of the sandbox's reach.
+    pub setup: PathBuf,
+    /// What fsb remembers of the home, also out of reach.
+    pub state: PathBuf,
     pub temp: PathBuf,
     /// The system's tools and libraries, which can be read where they exist.
     pub system: Vec<PathBuf>,
@@ -84,19 +85,6 @@ pub struct Policy {
     pub notes: Vec<String>,
 }
 
-/// Folders that fill an agent's home. They are out of the agent's own reach.
-#[derive(Debug, PartialEq)]
-pub struct AgentFiles {
-    /// What the user wants in each home of the agent.
-    pub setup: PathBuf,
-    /// What fsb remembers of this home.
-    pub state: PathBuf,
-    /// Has the login that all homes of the agent share.
-    pub shared: PathBuf,
-    /// None if fsb does not know where the agent keeps it.
-    pub login: Option<Login>,
-}
-
 #[cfg(test)]
 impl Policy {
     /// One that is about no project, for tests of a network or files.
@@ -106,7 +94,8 @@ impl Policy {
             start: "/app".into(),
             workspace: Workspace::Live { root: "/app".into() },
             home: "/home".into(),
-            agent: None,
+            setup: "/setup".into(),
+            state: "/state".into(),
             temp: "/tmp".into(),
             system: Vec::new(),
             files,
@@ -117,7 +106,7 @@ impl Policy {
     }
 }
 
-/// Where the agent works.
+/// Where the command works.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Workspace {
     /// The user's own folder.
@@ -174,13 +163,7 @@ impl fmt::Display for Policy {
         line("command", &command.join(" "))?;
         line("start", &self.start.display())?;
         line("home", &self.home.display())?;
-        if let Some(agent) = &self.agent {
-            line("setup", &format_args!("{}, copied to the home", agent.setup.display()))?;
-            if agent.login.is_some() {
-                let shared = agent.shared.display();
-                line("login", &format_args!("{shared}, shared with the agent's other projects"))?;
-            }
-        }
+        line("setup", &format_args!("{}, copied to the home", self.setup.display()))?;
         for path in &self.system {
             line("system", &path.display())?;
         }

@@ -112,7 +112,7 @@ fn new_repositories_in_the_project_are_named() {
     repo.git(&["init", "-q", "old"]);
     let out = repo.sh_with(&[], "git init -q new; git init -q \"$(printf 'a\\033b')\"");
     let shown = text(&out);
-    assert!(shown.contains("git repository in \"new\""), "{shown}");
+    assert!(shown.contains("git repository was made in \"new\""), "{shown}");
     assert!(!shown.contains("\"old\"") && !shown.contains('\u{1b}'), "{shown}");
 }
 
@@ -133,7 +133,7 @@ fn says_so_if_a_folder_cannot_be_watched() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn does_not_start_where_an_agent_could_make_the_first_repository() {
+fn does_not_start_where_the_sandbox_could_make_the_first_repository() {
     use std::os::unix::fs::PermissionsExt;
     let folder = plain("unwritable");
     fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o555)).unwrap();
@@ -142,7 +142,7 @@ fn does_not_start_where_an_agent_could_make_the_first_repository() {
     assert!(!out.status.success() && !text(&out).contains("STARTED"), "{}", text(&out));
     assert!(text(&out).contains("make it writable"), "{}", text(&out));
     assert!(!folder.0.join(".git").exists());
-    // A folder that is not yours cannot be changed by an agent either.
+    // A folder that is not yours cannot be changed by the sandbox either.
     let out = Command::new(env!("CARGO_BIN_EXE_fsb"))
         .args(["--", "sh", "-c", "mkdir .git; echo STARTED"])
         .current_dir("/usr/share")
@@ -152,7 +152,7 @@ fn does_not_start_where_an_agent_could_make_the_first_repository() {
 }
 
 #[test]
-fn what_may_not_be_made_goes_even_if_the_agent_locks_it() {
+fn what_may_not_be_made_goes_even_if_the_sandbox_locks_it() {
     let repo = Repo::new("locked");
     fs::create_dir_all(repo.0.join(".claude")).unwrap();
     let out = repo.sh_with(

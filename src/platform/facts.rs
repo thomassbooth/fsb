@@ -4,21 +4,30 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::system;
-use crate::core::{Facts, Git, LocalServers, Options, Result, agents};
+use crate::core::{Facts, Git, LocalServers, Options, Result, program};
 use crate::git::git;
 
 pub fn discover(options: &Options) -> Result<Facts> {
     let home = fs::canonicalize(env::var_os("HOME").ok_or("HOME is not set")?)?;
-    let program = on_path(options.command[0].as_ref())
-        .ok_or_else(|| format!("{}: command not found", options.command[0].to_string_lossy()))?;
-    let mut installed = match program.canonicalize() {
-        Ok(real) => agents::install_paths(&program, &real, &home),
+    let path = env::var_os("PATH").unwrap_or_default();
+    let shell = env::var_os("SHELL").map(PathBuf::from);
+    let program = match options.command.first() {
+        Some(name) => on_path(name.as_ref())
+            .ok_or_else(|| format!("{}: command not found", name.to_string_lossy()))?,
+        None => shell.clone().unwrap_or_default(),
+    };
+    let tools = system::system(&home, &path, &program);
+    // Yours, if the sandbox can read it.
+    let shell = shell.filter(|shell| {
+        let real = shell.canonicalize();
+        real.is_ok_and(|real| tools.iter().any(|tool| real.starts_with(tool)))
+    });
+    let shell = shell.unwrap_or_else(|| system::SHELL.into());
+    let program = if options.command.is_empty() { shell.clone() } else { program };
+    let installed = match program.canonicalize() {
+        Ok(real) => program::needs(&program, &real, &home),
         Err(_) => Vec::new(),
     };
-    if let Some(agent) = agents::chosen(options) {
-        let folders = agents::install_folders(agent, &home);
-        installed.extend(folders.into_iter().filter(|folder| folder.is_dir()));
-    }
     let mut reads = Vec::new();
     for path in &options.reads {
         let real = fs::canonicalize(path);
@@ -34,8 +43,6 @@ pub fn discover(options: &Options) -> Result<Facts> {
     } else {
         system::busy_ports()?
     };
-    let path = env::var_os("PATH").unwrap_or_default();
-    let tools = system::system(&home, &path, &program);
     Ok(Facts {
         git: repository(&start)?,
         start,
@@ -44,7 +51,7 @@ pub fn discover(options: &Options) -> Result<Facts> {
         system: tools,
         reads,
         rustup: Some(home.join(".rustup")).filter(|path| path.is_dir()),
-        shell: system::SHELL,
+        shell,
         env: env::vars_os().collect(),
         tool_env: system::tool_env(&path),
         busy_ports,

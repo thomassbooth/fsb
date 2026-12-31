@@ -10,26 +10,29 @@ with. Let it run, and limit the damage to the one project it was started in.
 
 | # | Requirement |
 |---|---|
-| 1 | Runs any command or agent on macOS and Linux, without a VM, Docker, a daemon or root. |
-| 2 | Only the project, the agent's own home and the system's tools can be reached. The project is edited live. |
-| 3 | What runs outside by itself cannot be changed: git's hooks and config, settings of editors and agents. |
+| 1 | Opens a terminal, or runs any command, on macOS and Linux, without a VM, Docker, a daemon or root. |
+| 2 | Only the project, the project's own home and the system's tools can be reached. The project is edited live. |
+| 3 | What runs outside by itself cannot be changed: git's hooks and config, settings of editors and coding agents. |
 | 4 | Any public address can be reached. This machine's servers and the local network cannot. |
-| 5 | One project cannot affect another: each has its own agent homes, and only the login is shared. |
+| 5 | One project cannot affect another: each has a home of its own. |
 | 6 | Nothing is left running or behind, even if fsb is killed. |
 | 7 | If a rule cannot be enforced, fsb does not start. If it is weaker on a system, fsb can say so. |
 | 8 | `--dry-run` shows all that a run would be allowed. |
 | 9 | Every security rule has a test that tries to break it. |
 
+fsb knows nothing of any one tool. The exceptions are the settings files in a project that
+other programs obey, and a variable that Claude Code needs to find its temporary folder.
+
 Limits on memory and CPU come later. The design leaves room for them.
 
 **Out of scope:** exploits of the kernel, which need a VM to contain. Also, fsb cannot stop
-an agent from sending out what it can read, or from putting bad code in files that you
+the command from sending out what it can read, or from putting bad code in files that you
 run yourself later, such as a `Makefile`.
 
 ## The trust line
 
 A process can give up powers, cannot get them back, and all that it starts inherits the
-loss. A sandbox is a program that locks itself in and then becomes the agent.
+loss. A sandbox is a program that locks itself in and then becomes the command.
 
 ```
 TRUSTED    supervisor    your normal powers: proxy, terminal, cleanup
@@ -38,13 +41,13 @@ TRUSTED    supervisor    your normal powers: proxy, terminal, cleanup
                |
 -----------  exec  ----------------------------------------------------
                |
-HOSTILE    agent         and every program it starts
+HOSTILE    command       and every program it starts
 ```
 
 Only four things cross the line, so they are what to review most carefully:
 
 1. the project folder
-2. the agent's home, with its login
+2. the project's home, with the logins in it
 3. the proxy
 4. the terminal
 
@@ -69,7 +72,7 @@ Steps 1 to 3 change nothing, and `--dry-run` ends after them. These rules hold f
 2. What fsb inherited, such as open files, is closed to the command: an open file works
    whatever the rules say.
 3. The watchdog, proxy and guard run before the command does.
-4. Cleanup ends the processes before it touches files, or the agent could swap one.
+4. Cleanup ends the processes before it touches files, or the command could swap one.
 5. Cleanup works even if fsb is killed: the watchdog ends the processes.
 
 ## The shape of the code
@@ -86,8 +89,7 @@ src/
     policy.rs        Options, Facts and Policy
     build.rs         Options + Facts -> Policy
     capabilities.rs  Policy + Capabilities -> what falls short
-    agents.rs        what each agent needs
-    login.rs         which login is the newer one, and all that is taken from its file
+    program.rs       what a program in the home folder needs
     protected.rs     what must not be changed in a project
     error.rs
 
@@ -97,8 +99,8 @@ src/
 
   execution/         supervises a run, outside the sandbox
     lifecycle.rs     start, wait, clean up
-    home.rs          fills an agent's home, and shares its login
-    folder.rs        files in a folder that an agent can write to
+    home.rs          fills a project's home
+    folder.rs        files in a folder that the sandbox can write to
     workspace.rs  proxy.rs  terminal.rs  watchdog.rs
 
   backend/           holds a run to its policy
@@ -152,7 +154,7 @@ start     ~/Projects/floe-sandbox
 
 read      the system's tools, Homebrew, ~/.rustup, ~/.cargo/bin
 write     ~/Projects/floe-sandbox
-write     ~/.fsb/projects/floe-sandbox-<hash>/homes/claude     its HOME
+write     ~/.fsb/projects/floe-sandbox-<hash>/home     its HOME
 write     a temporary folder of this run
 
 keep      .git itself, and .git/{hooks,config,config.worktree,modules,worktrees,...}
@@ -166,49 +168,28 @@ env       PATH, TERM, LANG and the like, and the git author
 Your SSH keys, Keychain, other projects and the rest of your home are not named, so they
 are out of reach.
 
-## Homes and logins
+## Homes
 
-Each agent has a home for each project, so what a bad skill leaves in one does not run in
-another. Only the login, the token that an agent saves when you sign in, is shared:
+Each project has a home, so what a bad package or skill leaves in one does not run in
+another:
 
 ```
-~/.fsb/logins/claude/                          the shared login, out of the agent's reach
-~/.fsb/projects/<project>/homes/claude/        its home, with a copy of the login
-~/.fsb/projects/<project>/state/claude/        what fsb remembers of that home
-~/.fsb/setup/claude/                           what the user wants in each home
+~/.fsb/projects/<project>/home/      the only one of these that the sandbox can reach
+~/.fsb/projects/<project>/state/     what fsb remembers of that home
+~/.fsb/setup/                        what the user wants in each home
 ```
 
-The agent can reach only the home. A project is a repository with all of its worktrees, as
-they share a git folder and can affect each other anyway, or else the folder.
+A project is a repository with all of its worktrees, as they share a git folder and can
+affect each other anyway, or else the folder.
 
-`execution/home.rs` copies the setup in at each run, and remembers what it copied, so that
-what the user takes out of the setup goes from the homes too. An agent could have left a
-link in its home that leads to the user's files, so all of this goes through
-`execution/folder.rs`, which never follows one.
+`execution/home.rs` copies from the setup what is new or changed since the last run, and
+removes what is no longer in it. It does not renew the rest, as programs keep choices in the
+same files. The sandbox could have left a link in the home that leads to the user's files,
+so all of this goes through `execution/folder.rs`, which never follows one.
 
-The supervisor copies it. Agents can save a file by putting a new one in its place, which
-would break a link or a mount, and a copy works the same way on both systems.
-
-1. Before a run, it puts the shared login in the project's home.
-2. When the agent renews its login, it copies that back, and to other runs of that agent.
-   It looks once a second. To tell who has the newer one, it remembers the login that the
-   two had when they were last the same: `sync` in `core/login.rs` decides.
-3. It takes back only a plain file of a sensible size, opened without following links, and
-   only the fields it knows. Nothing else in a home is ever copied.
-
-`core/agents.rs` says which file and fields are an agent's login. Claude's are
-`claudeAiOauth` in `.claude/.credentials.json`. An agent it has no entry for is signed in
-to once for each project.
-
-What this does not stop: a hostile agent can steal the login, or put another account's in
-its place, and fsb cannot tell that from a renewal. Other projects would then send their
-work to that account.
-
-Claude also asks its first questions, and to sign in, if `.claude.json` does not say that
-they were answered. So fsb writes that in a home that has no such file, with the login.
-
-Still to test with a real login: whether Claude notices a login that was renewed by another
-run, and what happens if two runs renew at once.
+Logins are not shared: the user signs in once for each project. To share one, fsb would have
+to know the file of each tool, and a project could use that file against the others. Pi, for
+one, runs a key that begins with "!" as a command.
 
 ## How each system enforces it
 
@@ -225,11 +206,11 @@ run, and what happens if two runs renew at once.
 
 - **Linux:** a kept file that did not exist is there for a moment before it is removed,
   and another program could read it in that time.
-- **macOS:** the agent shares this machine's `localhost`. To let it reach servers of its
+- **macOS:** the sandbox shares this machine's `localhost`. To let it reach servers of its
   own, all ports are open but those already in use, so it can reach one you start later.
 - **macOS:** a process that hides from the search can outlive the run. It stays inside
   Seatbelt.
-- **Both:** the agent can make a repository in a folder of the project, as project
+- **Both:** the sandbox can make a repository in a folder of the project, as project
   generators do, and your own git obeys its config. fsb names new ones when the run ends,
   a few folders deep. It does not see changes to the config of one that was there before,
   and an editor that looks for repositories by itself could open one during the run.
@@ -248,13 +229,13 @@ that with what the policy needs. Nothing is ever weaker without a word:
 | `Full` | enforced | |
 | `Limited` | always weaker on this system | `--dry-run` shows it |
 | `Weaker` | weaker because of how this machine is | says so at each run |
-| `Missing` | an agent could get out | does not start, and says what to do |
+| `Missing` | the command could get out | does not start, and says what to do |
 
 A new protection gets a field in `Capabilities`. `compare` takes that apart field by field,
 so it does not compile until the new one is in it.
 
 On Linux before 6.12, sockets without a file cannot be closed while the network is open.
-Through one of the display's, an agent could read what you type. So fsb does not start if
+Through one of the display's, the sandbox could read what you type. So fsb does not start if
 the display or a program of yours has one, and `--only-listed` works all the same.
 
 ## Tests
@@ -270,14 +251,14 @@ fsb works after each step.
 1. Done: `Options`, `Facts`, `Policy` and `--dry-run`.
 2. Done: this layout, with Seatbelt and bubblewrap behind `SandboxBackend`.
 3. Done: capabilities. fsb says where it protects less, or does not start.
-4. seccomp on Linux, to block system calls that agents do not need.
-5. A home for each project and shared logins: done. All traffic through the proxy.
+4. seccomp on Linux, to block system calls that few programs need.
+5. A home for each project: done. All traffic through the proxy.
 6. The namespace backend, chosen with an option while it is new. When the same escape
    tests pass on both Linux backends, it is the default and bubblewrap goes.
 7. Limits on time, memory and CPU. Linux can enforce them; macOS can only watch and stop.
 
 A library for other programs and a config file may come later. The config belongs in your
-home folder: in the project, an agent could loosen its own sandbox for the next run.
+home folder: in the project, the command could loosen its own sandbox for the next run.
 
 ## Open questions
 
@@ -286,4 +267,4 @@ home folder: in the project, an agent could loosen its own sandbox for the next 
 2. **What about `--local` without a port?** An empty network namespace can pass on named
    ports, but not all of them.
 3. **Should fsb hide secrets in the project, such as `.env`?** Hiding them by default would
-   break many programs that the agent runs.
+   break many programs that run in it.

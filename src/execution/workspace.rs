@@ -1,4 +1,4 @@
-//! Makes the folders of a run, and the clone if the agent works in one.
+//! Makes the folders of a run, and the clone if the sandbox works in one.
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -111,7 +111,7 @@ fn make_dir(root: &Path, repo: Option<&Path>, id: &str) -> Result<PathBuf> {
     Err(format!("too many sandboxes in {}", root.display()).into())
 }
 
-/// The names a run's folder can have. A repository gets the same few each time, as agents
+/// The names a run's folder can have. A repository gets the same few each time, as programs
 /// remember by its path that you trust a folder, and its conversations.
 fn names(repo: Option<&Path>, id: &str) -> impl Iterator<Item = String> {
     let stem = repo.map(project_name);

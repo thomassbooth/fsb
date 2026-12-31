@@ -1,188 +1,125 @@
-//! Fills an agent's home before a run, and shares its login with the agent's other homes.
+//! Fills a project's home before a run with what the user wants in all of them.
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::hash::{DefaultHasher, Hasher};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 use super::folder::Folder;
-use crate::core::{AgentFiles, Login, Result, Sync, sync};
+use crate::core::{Policy, Result};
 
-const LOGIN: &str = "login.json";
 const COPIED: &str = "copied";
+const NO_LIMIT: u64 = u64::MAX - 1;
 
-/// Copies the user's setup into a home. What is in the setup counts at every run, and what
-/// the user has taken out of it since the last run goes from the home too.
-pub fn set_up(home: &Path, files: &AgentFiles) -> Result<()> {
+/// Copies into a home what is new or changed in the user's setup since the last run, and
+/// removes what is no longer in it. What did not change is left as it is in the home:
+/// programs keep choices in the same files, such as the folders that you trust.
+pub fn set_up(policy: &Policy) -> Result<()> {
+    let home = &policy.home;
     let wrong = |path: &Path, error: io::Error| {
         format!(
-            "could not set up {}: {error}. If the agent broke its home, delete {}",
+            "could not set up {}: {error}. If something in the sandbox broke its home, delete {}",
             path.display(),
             home.display()
         )
     };
-    let state = own_folder(&files.state)?;
+    let state = own_folder(&policy.state)?;
     state.lock()?;
-    let mut setup = Vec::new();
-    if files.setup.exists() {
-        list(&files.setup, Path::new(""), &mut Vec::new(), &mut setup)
-            .map_err(|error| format!("could not read {}: {error}", files.setup.display()))?;
+    let mut setup = BTreeMap::new();
+    for path in files_in(&policy.setup)? {
+        let from = policy.setup.join(&path);
+        let read = fs::read(&from).and_then(|bytes| Ok((bytes, fs::metadata(&from)?.mode())));
+        let file = read.map_err(|error| format!("could not read {}: {error}", from.display()))?;
+        setup.insert(path, file);
     }
-    // An old login there would replace the one that is shared.
-    setup.retain(|path| files.login.is_none_or(|login| *path != login.path()));
-    let before = state.read(Path::new(COPIED), u64::MAX - 1)?.unwrap_or_default();
-    let before = before.split(|byte| *byte == 0).filter(|path| !path.is_empty());
-    let gone: Vec<_> = before
-        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
-        .filter(|path| !setup.contains(path))
+    let before = state.read(Path::new(COPIED), NO_LIMIT)?.unwrap_or_default();
+    let before: BTreeMap<PathBuf, &[u8]> = before
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.split_at_checked(MARK))
+        .map(|(mark, path)| (OsStr::from_bytes(path).into(), mark))
         .collect();
-    let remember = |paths: &[&PathBuf]| {
-        let paths: Vec<_> = paths.iter().map(|path| path.as_os_str().as_bytes()).collect();
-        state.write(Path::new(COPIED), &paths.join(&0), 0o600)
+    let remember = |marks: &BTreeMap<&PathBuf, &[u8]>| {
+        let entry =
+            |(path, mark): (&&PathBuf, &&[u8])| [*mark, path.as_os_str().as_bytes()].concat();
+        let entries: Vec<_> = marks.iter().map(entry).collect();
+        state.write(Path::new(COPIED), &entries.join(&0), 0o600)
     };
-    // Before it copies any, so that none is forgotten if fsb is killed.
-    remember(&setup.iter().chain(&gone).collect::<Vec<_>>())?;
+    let marks: BTreeMap<_, _> =
+        setup.iter().map(|(path, (bytes, _))| (path, mark(bytes))).collect();
+    // Before it copies any, so that none is forgotten if fsb is killed. The new ones have no
+    // mark yet, so the next run copies them again then.
+    let mut all: BTreeMap<_, _> = marks.keys().map(|path| (*path, &[b'-'; MARK][..])).collect();
+    all.extend(before.iter().map(|(path, mark)| (path, *mark)));
+    remember(&all)?;
     let folder = Folder::open(home).map_err(|error| wrong(home, error))?;
-    for path in &gone {
+    for path in before.keys().filter(|path| !setup.contains_key(*path)) {
         folder.remove(path).map_err(|error| wrong(&home.join(path), error))?;
     }
-    for path in &setup {
-        let from = files.setup.join(path);
-        let read = fs::read(&from).and_then(|bytes| Ok((bytes, fs::metadata(&from)?.mode())));
-        let (bytes, mode) =
-            read.map_err(|error| format!("could not read {}: {error}", from.display()))?;
-        folder
-            .write(path, &bytes, mode & 0o777 | 0o600)
-            .map_err(|error| wrong(&home.join(path), error))?;
+    for (path, (bytes, mode)) in &setup {
+        let is_there = || matches!(folder.read(path, NO_LIMIT), Ok(Some(_)));
+        if before.get(path) != Some(&&marks[path][..]) || !is_there() {
+            let written = folder.write(path, bytes, mode & 0o777 | 0o600);
+            written.map_err(|error| wrong(&home.join(path), error))?;
+        }
     }
-    remember(&setup.iter().collect::<Vec<_>>())?;
+    remember(&marks.iter().map(|(path, mark)| (*path, &mark[..])).collect())?;
+    // Without one, zsh asks its questions for new users each time.
+    let zshrc = Path::new(".zshrc");
+    let is_zsh = policy.command.first().is_some_and(|program| Path::new(program).ends_with("zsh"));
+    if is_zsh && matches!(folder.read(zshrc, NO_LIMIT), Ok(None)) {
+        let text = b"# To have your own in each project, put it in ~/.fsb/setup, outside.\n";
+        folder.write(zshrc, text, 0o600).map_err(|error| wrong(&home.join(zshrc), error))?;
+    }
     Ok(())
+}
+
+const MARK: usize = 16;
+
+/// Tells if a file of the user's has changed.
+fn mark(bytes: &[u8]) -> [u8; MARK] {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    let mut mark = [0; MARK];
+    mark.copy_from_slice(format!("{:016x}", hasher.finish()).as_bytes());
+    mark
 }
 
 /// The files in a folder of the user's, by their path from there. It follows links, as
-/// users link their setup together, but not back into a folder that it is in already.
+/// users link their setup together.
+fn files_in(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    list(root, Path::new(""), &mut Vec::new(), &mut found)
+        .map_err(|error| format!("could not read {}: {error}", root.display()))?;
+    Ok(found)
+}
+
 fn list(
     root: &Path,
-    inside: &Path,
+    path: &Path,
     around: &mut Vec<(u64, u64)>,
     found: &mut Vec<PathBuf>,
 ) -> io::Result<()> {
-    let is = fs::metadata(root.join(inside))?;
-    if around.contains(&(is.dev(), is.ino())) {
+    let is = match fs::metadata(root.join(path)) {
+        // There is no setup, or a link leads nowhere.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        is => is?,
+    };
+    if is.is_file() {
+        found.push(path.into());
+    }
+    // Not back into a folder that it is in already.
+    if !is.is_dir() || around.contains(&(is.dev(), is.ino())) {
         return Ok(());
     }
     around.push((is.dev(), is.ino()));
-    for entry in fs::read_dir(root.join(inside))? {
-        let path = inside.join(entry?.file_name());
-        match fs::metadata(root.join(&path)) {
-            Ok(is) if is.is_dir() => list(root, &path, around, found)?,
-            Ok(is) if is.is_file() => found.push(path),
-            // A link that leads nowhere, or something like a socket.
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
+    for entry in fs::read_dir(root.join(path))? {
+        list(root, &path.join(entry?.file_name()), around, found)?;
     }
     around.pop();
     Ok(())
-}
-
-/// Keeps the login in a home and the shared one the same while a run lasts.
-pub struct SharedLogin {
-    files: LoginFiles,
-    stop: Sender<()>,
-    thread: JoinHandle<io::Result<()>>,
-}
-
-#[derive(Clone)]
-struct LoginFiles {
-    login: Login,
-    home: PathBuf,
-    /// Has the login that the home and the shared one had when they were last the same.
-    state: PathBuf,
-    shared: PathBuf,
-}
-
-impl SharedLogin {
-    /// None if fsb does not know where this agent keeps its login.
-    pub fn start(home: &Path, files: &AgentFiles) -> Result<Option<Self>> {
-        let Some(login) = files.login else { return Ok(None) };
-        own_folder(&files.shared)?;
-        let files = LoginFiles {
-            login,
-            home: home.into(),
-            state: files.state.clone(),
-            shared: files.shared.clone(),
-        };
-        if let Err(error) = files.sync(true) {
-            eprintln!("fsb: {}", unshared(&error));
-        }
-        let (stop, stopped) = mpsc::channel();
-        let copy = files.clone();
-        let thread = thread::spawn(move || {
-            let mut result = Ok(());
-            while stopped.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {
-                result = copy.sync(false);
-            }
-            result
-        });
-        Ok(Some(Self { files, stop, thread }))
-    }
-
-    /// Looks a last time, and says if the login could not be shared.
-    pub fn finish(self) -> Option<String> {
-        drop(self.stop);
-        let _ = self.thread.join();
-        self.files.sync(false).err().map(|error| unshared(&error))
-    }
-}
-
-fn unshared(error: &io::Error) -> String {
-    format!("the login is not shared with the agent's other projects: {error}")
-}
-
-impl LoginFiles {
-    /// The last login is written after the others: if fsb is killed in between, the next look
-    /// finds the two the same.
-    fn sync(&self, first: bool) -> io::Result<()> {
-        const LIMIT: u64 = 1 << 20;
-        let own = Path::new(LOGIN);
-        let read = |folder: &Folder, path: &Path| -> io::Result<String> {
-            let bytes = folder.read(path, LIMIT)?.unwrap_or_default();
-            Ok(String::from_utf8(bytes).unwrap_or_default())
-        };
-        let (home, state) = (Folder::open(&self.home)?, Folder::open(&self.state)?);
-        let shared = Folder::open(&self.shared)?;
-        shared.lock()?;
-        let texts = (read(&state, own)?, read(&home, &self.login.path())?, read(&shared, own)?);
-        let [last, here, there] = [&texts.0, &texts.1, &texts.2].map(|text| self.login.read(text));
-        // A new run starts signed in, also if the agent was signed out in the last one.
-        let last = last.filter(|_| !(first && here.is_none()));
-        let save = |folder: &Folder, login: &str| {
-            folder.write(own, self.login.write("", login).as_bytes(), 0o600)
-        };
-        let same = match (sync(last, here, there), here, there) {
-            (Sync::Share, Some(here), _) => {
-                save(&shared, here)?;
-                here
-            }
-            (Sync::Take, _, Some(there)) => {
-                let text = self.login.write(&texts.1, there);
-                home.write(&self.login.path(), text.as_bytes(), 0o600)?;
-                let (path, text) = self.login.welcomed;
-                if first && home.read(Path::new(path), u64::MAX - 1)?.is_none() {
-                    home.write(Path::new(path), text.as_bytes(), 0o600)?;
-                }
-                there
-            }
-            (_, Some(here), Some(there)) if here == there && last != Some(here) => here,
-            _ => return Ok(()),
-        };
-        save(&state, same)
-    }
 }
 
 /// A folder of fsb's own, which no sandbox can reach.

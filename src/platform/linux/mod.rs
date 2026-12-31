@@ -55,6 +55,7 @@ const READABLE_IN_ETC: &[&str] = &[
     "pki/tls/openssl.cnf",
     "profile",
     "profile.d",
+    "profiles", // of users with Nix
     "protocols",
     "resolv.conf",
     "services",
