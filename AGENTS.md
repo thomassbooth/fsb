@@ -4,8 +4,8 @@ fsb runs coding agents, or any other command, so that hostile code in them can h
 the project they were started in. It is one Rust program for macOS and Linux.
 
 - [README.md](README.md): what fsb does today.
-- [ARCHITECTURE.md](ARCHITECTURE.md): the design, and what is still to be built. Read it before you change
-  how the code is laid out, and follow its build order.
+- [ARCHITECTURE.md](ARCHITECTURE.md): the design, and what is still to be built. Read it before
+  you change how the code is laid out, and follow its build order.
 
 If a change departs from ARCHITECTURE.md, change that file in the same pull request and say
 why. Ask before you settle one of its open questions.
@@ -34,7 +34,8 @@ have a skill, do what its line says by hand.
   `property-test`, then `prune-tests`. State the rule that must always hold, try every
   small input against it, plant bugs to see them caught, then drop the examples that are
   now covered.
-- **You changed something where order matters**, such as `lifecycle`, `watchdog`, `guard`, `place`, `link`,
+- **You changed something where order matters**, such as `lifecycle`, `watchdog`, `guard`,
+  `place`, `link`,
   starting, stopping, cleanup or shared logins: use `model-check`. Try every order of
   events, with a crash at each step.
 
