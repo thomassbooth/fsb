@@ -10,6 +10,11 @@ bubblewrap and Landlock.
     fsb claude            # or any other agent
     fsb -- npm test       # or any other command
 
+Without Rust, unpack a [release](https://github.com/thomassbooth/fsb/releases) into a
+folder on your `PATH`: `darwin` is macOS, `aarch64` is Apple silicon and other ARM.
+
+    curl -L https://github.com/thomassbooth/fsb/releases/latest/download/fsb-aarch64-apple-darwin.tar.gz | tar -xz
+
 It gets this project and the internet, and nothing else of yours.
 
 - **Files:** it can change the project it is started in: the whole git repository, or
@@ -42,7 +47,10 @@ let it read one path or environment variable more. For something stricter:
 
 It needs the package `bubblewrap`, and Linux 6.7 or later unless you use `--only-listed`.
 Some systems, such as Ubuntu, keep programs from making user namespaces: fsb says so,
-and an AppArmor profile for `bwrap` allows it.
+and an AppArmor profile for `bwrap` allows it:
+
+    sudo cp packaging/apparmor-bwrap /etc/apparmor.d/bwrap
+    sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
 Linux can keep a file as it is but not keep one from being made. fsb removes a new
 `.mcp.json` and the like as soon as it is made, and tells you afterwards.
@@ -74,3 +82,14 @@ is where the agent works, `proxy` the way to the internet,
 ## Tests
 
 `cargo test`, and `tests/linux/run.sh` for Linux from a Mac with Docker.
+
+## Releasing
+
+Set the new version in `Cargo.toml`, run `cargo check` to have it in `Cargo.lock` too, and
+merge that. Then tag it on `main`:
+
+    git tag v0.1.0
+    git push origin v0.1.0
+
+GitHub tests fsb on macOS and Linux, on Intel and ARM, and publishes the four packages
+with their checksums if all pass. Every pull request is tested the same way.

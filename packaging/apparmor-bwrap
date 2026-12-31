@@ -1,0 +1,7 @@
+# Lets bubblewrap make user namespaces where AppArmor keeps programs from it.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
