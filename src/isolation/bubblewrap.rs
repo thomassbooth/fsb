@@ -1,0 +1,280 @@
+//! Linux: bubblewrap builds a file system of only what is allowed, and Landlock closes
+//! the ports of servers on this machine.
+use std::collections::BTreeSet;
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::{Access, Network, Rules};
+use crate::Result;
+
+const READABLE: &[&str] = &[
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/etc",
+    "/opt",
+    "/nix/store",
+    "/nix/var/nix/profiles",
+    "/home/linuxbrew/.linuxbrew",
+    "/run/current-system",
+    "/run/systemd/resolve",
+];
+
+/// Toolchains in the home folder. `.cargo` itself is left out: it holds credentials.
+const READABLE_IN_HOME: &[&str] =
+    &[".cargo/bin", ".rustup", ".nvm/versions", ".nix-profile", ".local/state/nix/profiles"];
+
+/// Where the sandbox has the program that leads to fsb's proxy.
+const LINK: &str = "/fsb-link";
+
+pub fn cache_dir(home: &Path) -> PathBuf {
+    home.join(".cache/fsb")
+}
+
+pub const SHELL: &str = "/bin/sh";
+
+pub fn add_tools(_: &mut Command, _: &OsStr) {}
+
+/// Says what to do if this system does not let bubblewrap work.
+pub fn check() -> Result<()> {
+    let trial = Command::new("bwrap")
+        .args(["--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "true"])
+        .output();
+    match trial {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err("bubblewrap is needed: install the package called bubblewrap".into())
+        }
+        Err(error) => Err(format!("bwrap: {error}").into()),
+        Ok(output) if !output.status.success() => Err(format!(
+            "bubblewrap does not work here: {}\nMany systems keep programs from making user namespaces. \
+             On Ubuntu, an AppArmor profile for bwrap allows it that",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into()),
+        Ok(_) => Ok(()),
+    }
+}
+
+pub fn command(rules: &Rules, command: &[OsString]) -> Result<Command> {
+    let mut mounts = Mounts::default();
+    for path in READABLE.iter().map(PathBuf::from) {
+        mounts.read(&path);
+    }
+    for path in READABLE_IN_HOME.iter().map(|path| rules.home.join(path)) {
+        mounts.read(&path);
+    }
+    for access in &rules.files {
+        match access {
+            Access::Read(path) => mounts.read(path),
+            Access::Write(path) => mounts.write(path),
+            Access::Keep(path) => mounts.keep(path, false)?,
+            Access::KeepAll(path) => mounts.keep(path, true)?,
+            Access::Inspect(_) => {} // an open file can always be looked at here
+        }
+    }
+
+    let mut sandboxed = Command::new("bwrap");
+    sandboxed.args(["--unshare-pid", "--unshare-ipc", "--unshare-cgroup-try", "--die-with-parent"]);
+    sandboxed.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]).args(mounts.args);
+    let read_only = ["--remount-ro", "/"]; // or what is written elsewhere would just vanish
+    match &rules.network {
+        Network::Open { closed } => {
+            let ports = open_ports(closed)?;
+            // SAFETY: only async-signal-safe calls between fork and exec.
+            unsafe {
+                sandboxed.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                        || libc::syscall(libc::SYS_landlock_restrict_self, ports.as_raw_fd(), 0)
+                            != 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            sandboxed.args(read_only).arg("--");
+        }
+        Network::Listed { proxy_port, proxy_socket, .. } => {
+            // Without a network, a socket is the only way to the proxy.
+            sandboxed.arg("--unshare-net");
+            sandboxed.arg("--ro-bind").arg(env::current_exe()?).arg(LINK);
+            sandboxed.arg("--bind").args([proxy_socket, proxy_socket]);
+            sandboxed.args(read_only).args(["--", LINK, &proxy_port.to_string()]).arg(proxy_socket);
+        }
+    }
+    sandboxed.args(command);
+    Ok(sandboxed)
+}
+
+#[derive(Default)]
+struct Mounts {
+    args: Vec<OsString>,
+    /// A mount cannot be renamed or removed from inside.
+    mounted: BTreeSet<PathBuf>,
+    writable: Vec<PathBuf>,
+}
+
+impl Mounts {
+    fn add(&mut self, kind: &str, path: &Path) {
+        self.args.extend([kind.into(), path.into(), path.into()]);
+        self.mounted.insert(path.to_path_buf());
+    }
+
+    fn read(&mut self, path: &Path) {
+        // A program can look for its files from where a link to it leads.
+        if let Ok(target) = fs::read_link(path) {
+            self.args.extend(["--symlink".into(), target.into(), path.into()]);
+        } else {
+            self.add("--ro-bind-try", path);
+        }
+    }
+
+    fn write(&mut self, path: &Path) {
+        self.add("--bind", path);
+        self.writable.push(path.to_path_buf());
+    }
+
+    fn keep(&mut self, path: &Path, all: bool) -> Result<()> {
+        let Ok(found) = fs::symlink_metadata(path) else {
+            return Ok(()); // a Guard sees to those that are made later
+        };
+        if found.is_symlink() {
+            return Err(format!(
+                "{} is a link, which cannot be kept as it is: use --clone",
+                path.display()
+            )
+            .into());
+        }
+        // Else a folder on the way could be moved, and another put in its place.
+        let root = self.writable.iter().rev().find(|root| path != **root && path.starts_with(root));
+        if let Some(root) = root.cloned() {
+            for folder in between(&root, path) {
+                if !self.mounted.contains(&folder) {
+                    self.add("--bind", &folder);
+                }
+            }
+        }
+        if all || !found.is_dir() {
+            self.add("--ro-bind", path);
+        } else if !self.mounted.contains(path) {
+            self.add("--bind", path);
+        }
+        Ok(())
+    }
+}
+
+/// The folders on the way from one to a path in it, without either.
+fn between(root: &Path, path: &Path) -> Vec<PathBuf> {
+    let inside = path.strip_prefix(root).ok().and_then(Path::parent).unwrap_or(Path::new(""));
+    let mut folder = root.to_path_buf();
+    let steps = inside.components().map(|part| {
+        folder.push(part);
+        folder.clone()
+    });
+    steps.collect()
+}
+
+/// A Landlock ruleset that lets TCP connect to all ports but the closed ones.
+fn open_ports(closed: &[u16]) -> Result<OwnedFd> {
+    const CONNECT_TCP: u64 = 1 << 1;
+    const NET_PORT: libc::c_int = 2;
+    const VERSION: libc::c_uint = 1;
+    const ABSTRACT_SOCKETS: u64 = 1;
+    #[repr(C)]
+    struct Ruleset {
+        files: u64,
+        net: u64,
+        scoped: u64,
+    }
+    #[repr(C)]
+    struct Port {
+        access: u64,
+        port: u64,
+    }
+    // SAFETY: the structs are laid out as the kernel's, and it copies them.
+    unsafe {
+        let version = libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<Ruleset>(),
+            0,
+            VERSION,
+        );
+        if version < 4 {
+            return Err(
+                "this needs Landlock with network rules, which is in Linux 6.7 and later. \
+                Use --only-listed on an older one"
+                    .into(),
+            );
+        }
+        // Sockets without a file, such as a desktop's, can be kept away since version 6.
+        let scoped = if version >= 6 { ABSTRACT_SOCKETS } else { 0 };
+        let size = if version >= 6 { 24 } else { 16 };
+        let ruleset = Ruleset { files: 0, net: CONNECT_TCP, scoped };
+        let fd = libc::syscall(libc::SYS_landlock_create_ruleset, &ruleset, size, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let fd = OwnedFd::from_raw_fd(fd as i32);
+        for port in (0..=u16::MAX).filter(|port| !closed.contains(port)) {
+            let rule = Port { access: CONNECT_TCP, port: port.into() };
+            if libc::syscall(libc::SYS_landlock_add_rule, fd.as_raw_fd(), NET_PORT, &rule, 0) != 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+        }
+        Ok(fd)
+    }
+}
+
+/// The ports that programs on this machine listen on.
+pub fn busy_ports() -> io::Result<Vec<u16>> {
+    let mut ports = listening(&fs::read_to_string("/proc/net/tcp")?);
+    // There is no such file without IPv6.
+    ports.extend(listening(&fs::read_to_string("/proc/net/tcp6").unwrap_or_default()));
+    ports.sort_unstable();
+    ports.dedup();
+    Ok(ports)
+}
+
+fn listening(table: &str) -> Vec<u16> {
+    const LISTEN: &str = "0A";
+    let port = |line: &str| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let port = fields.get(1)?.rsplit(':').next()?;
+        (fields.get(3) == Some(&LISTEN)).then(|| u16::from_str_radix(port, 16).ok()).flatten()
+    };
+    table.lines().skip(1).filter_map(port).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_climbs_out_of_the_root() {
+        let between = |root: &str, path: &str| super::between(Path::new(root), Path::new(path));
+        assert_eq!(between("/a/b", "/a/b/c/d/e"), [Path::new("/a/b/c"), Path::new("/a/b/c/d")]);
+        for (root, path) in
+            [("/a/b", "/a/b"), ("/a/b", "/a/b/c"), ("/a/b", "/a"), ("/a/b", "/x/y/z")]
+        {
+            assert!(between(root, path).is_empty(), "{root} {path}");
+        }
+    }
+
+    #[test]
+    fn finds_the_ports_in_use() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue
+   0: 0100007F:1538 00000000:0000 0A 00000000:00000000
+   1: 0100007F:C350 0100007F:1538 01 00000000:00000000
+";
+        assert_eq!(listening(table), [5432]);
+    }
+}

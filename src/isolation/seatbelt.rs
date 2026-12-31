@@ -1,0 +1,198 @@
+//! macOS: a Seatbelt profile, which the kernel applies to a process and all it starts.
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::{Access, LocalServers, Network, Rules};
+use crate::Result;
+
+/// Tools and libraries. Homebrew is listed by part because its `var` holds databases.
+const READABLE: &[&str] = &[
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/System",
+    "/Library/Apple",
+    "/Library/Developer",
+    "/Applications/Xcode.app",
+    "/private/etc",
+    "/private/var/db/xcode_select_link",
+    "/private/var/select",
+    "/nix/store",
+    "/private/var/run/current-system",
+    "/nix/var/nix/profiles",
+    "/opt/homebrew/bin",
+    "/opt/homebrew/sbin",
+    "/opt/homebrew/Cellar",
+    "/opt/homebrew/Caskroom",
+    "/opt/homebrew/opt",
+    "/opt/homebrew/lib",
+    "/opt/homebrew/libexec",
+    "/opt/homebrew/share",
+    "/opt/homebrew/include",
+    "/opt/homebrew/etc/ca-certificates",
+];
+
+/// Toolchains in the home folder. `.cargo` itself is left out: it holds credentials.
+const READABLE_IN_HOME: &[&str] =
+    &[".cargo/bin", ".rustup", ".nix-profile", ".local/state/nix/profiles"];
+
+fn quote(path: &Path) -> String {
+    let text = path.to_str().expect("paths are checked to be UTF-8");
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+pub fn cache_dir(home: &Path) -> PathBuf {
+    home.join("Library/Caches/fsb")
+}
+
+pub const SHELL: &str = "/bin/zsh";
+
+pub fn check() -> Result<()> {
+    Ok(()) // it is part of macOS
+}
+
+pub fn command(rules: &Rules, command: &[OsString]) -> Result<Command> {
+    let mut sandboxed = Command::new("/usr/bin/sandbox-exec");
+    sandboxed.arg("-p").arg(profile(rules)).arg("--").args(command);
+    Ok(sandboxed)
+}
+
+fn profile(rules: &Rules) -> String {
+    // File watching shows only what may be read: macOS checks each folder that is watched.
+    let mut out = String::from(
+        r##"(version 1)
+(deny default)
+(import "system.sb")
+(allow process-fork)
+(allow process-exec)
+(allow sysctl-read)
+(allow process-info* (target same-sandbox))
+(allow signal (target same-sandbox))
+(allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.FSEvents"))
+(allow file-read-metadata (literal "/tmp") (literal "/var") (literal "/etc") (literal "/run"))
+(allow file-read* (literal "/") (literal "/dev"))
+(allow file-read* (regex #"^/opt/homebrew/etc/openssl@[0-9.]+(/|$)"))
+(allow file-read* file-write* file-ioctl (literal "/dev/tty"))
+"##,
+    );
+    let system = READABLE.iter().map(PathBuf::from);
+    let toolchains = READABLE_IN_HOME.iter().map(|path| rules.home.join(path));
+    let files = system.chain(toolchains).map(Access::Read).chain(rules.files.iter().cloned());
+    for access in files {
+        let (rule, path) = match &access {
+            Access::Read(path) => ("allow file-read* (subpath", path),
+            Access::Write(path) => ("allow file-read* file-write* (subpath", path),
+            Access::Keep(path) => ("deny file-write* (literal", path),
+            Access::KeepAll(path) => ("deny file-write* (subpath", path),
+            Access::Inspect(path) => ("allow file-read-metadata (literal", path),
+        };
+        writeln!(out, "({rule} {}))", quote(path)).unwrap();
+        if matches!(access, Access::Read(_) | Access::Write(_)) {
+            show_parents(&mut out, path);
+        }
+    }
+    if let Some(path) = rules.terminal {
+        writeln!(out, "(allow file-read* file-write* file-ioctl (literal {}))", quote(path))
+            .unwrap();
+    }
+    match &rules.network {
+        Network::Open { closed } => {
+            out.push_str(
+                r#"(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))
+(allow network-bind network-inbound (local ip))
+"#,
+            );
+            for port in closed {
+                // On any machine: with more than one port, rules for "localhost" let
+                // some connections to this one through.
+                writeln!(out, "(deny network-outbound (remote ip \"*:{port}\"))").unwrap();
+            }
+        }
+        Network::Listed { proxy_port, local_servers } => {
+            out.push_str("(allow network-bind network-inbound (local ip \"localhost:*\"))\n");
+            let ports = match local_servers {
+                LocalServers::All => vec!["*".into()],
+                LocalServers::Only(ports) => {
+                    ports.iter().chain([proxy_port]).map(u16::to_string).collect()
+                }
+            };
+            for port in ports {
+                writeln!(out, "(allow network-outbound (remote ip \"localhost:{port}\"))").unwrap();
+            }
+        }
+    }
+    out
+}
+
+/// Resolving a path needs metadata, but not contents, of each folder above it.
+fn show_parents(out: &mut String, path: &Path) {
+    for parent in path.ancestors().skip(1) {
+        writeln!(out, "(allow file-read-metadata (literal {}))", quote(parent)).unwrap();
+    }
+}
+
+/// Puts Apple's real tools ahead of the stubs in /usr/bin. The stubs share a cache
+/// outside the sandbox and print an error on each run when they cannot write it.
+pub fn add_tools(command: &mut Command, path: &OsStr) {
+    // The keychains are out of reach, so name the public root certificates.
+    command.env("SSL_CERT_FILE", "/etc/ssl/cert.pem");
+    let root = fs::canonicalize("/var/db/xcode_select_link")
+        .unwrap_or_else(|_| PathBuf::from("/Library/Developer/CommandLineTools"));
+    let sdk = ["SDKs/MacOSX.sdk", "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"]
+        .map(|path| root.join(path))
+        .into_iter()
+        .find(|path| path.is_dir());
+    let Some(sdk) = sdk else {
+        return;
+    };
+    let tools = [root.join("usr/bin"), root.join("Toolchains/XcodeDefault.xctoolchain/usr/bin")];
+    let mut entries: Vec<PathBuf> = env::split_paths(path).collect();
+    let at = entries.iter().position(|p| p == Path::new("/usr/bin")).unwrap_or(entries.len());
+    entries.splice(at..at, tools.into_iter().filter(|p| p.is_dir()));
+    if let Ok(path) = env::join_paths(entries) {
+        command.env("PATH", path).env("SDKROOT", sdk);
+    }
+}
+
+/// The ports that programs on this machine listen on.
+pub fn busy_ports() -> io::Result<Vec<u16>> {
+    let output = Command::new("/usr/sbin/netstat").args(["-an", "-p", "tcp"]).output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("netstat failed"));
+    }
+    Ok(listening(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn listening(netstat: &str) -> Vec<u16> {
+    let port = |line: &str| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let listens = fields.last() == Some(&"LISTEN");
+        listens.then(|| fields.get(3)?.rsplit('.').next()?.parse().ok()).flatten()
+    };
+    let mut ports: Vec<u16> = netstat.lines().filter_map(port).collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_ports_in_use() {
+        let netstat = "Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp4       0      0  192.168.1.2.50000      1.2.3.4.443            ESTABLISHED
+tcp4       0      0  127.0.0.1.5432         *.*                    LISTEN
+tcp6       0      0  ::1.8080               *.*                    LISTEN
+tcp46      0      0  *.5432                 *.*                    LISTEN
+";
+        assert_eq!(listening(netstat), [5432, 8080]);
+    }
+}
