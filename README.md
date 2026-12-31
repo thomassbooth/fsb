@@ -5,15 +5,55 @@ other command, limits what it can reach, and cleans up after it. There is no VM 
 no background service. It uses what the system has: Seatbelt on macOS, and on Linux
 bubblewrap and Landlock.
 
-    cargo install --git https://github.com/thomassbooth/fsb
     cd my-project
     fsb claude            # or any other agent
     fsb -- npm test       # or any other command
 
-Without Rust, unpack a [release](https://github.com/thomassbooth/fsb/releases) into a
-folder on your `PATH`: `darwin` is macOS, `aarch64` is Apple silicon and other ARM.
+## Install
 
-    curl -L https://github.com/thomassbooth/fsb/releases/latest/download/fsb-aarch64-apple-darwin.tar.gz | tar -xz
+### macOS
+
+On Apple silicon:
+
+    sudo mkdir -p /usr/local/bin
+    curl -fL https://github.com/thomassbooth/fsb/releases/latest/download/fsb-aarch64-apple-darwin.tar.gz | sudo tar -xz --no-same-owner -C /usr/local/bin
+
+On Intel, use `fsb-x86_64-apple-darwin.tar.gz` instead. Nothing else is needed.
+
+### Linux
+
+1. Install bubblewrap:
+
+       sudo apt install bubblewrap      # Debian, Ubuntu
+       sudo dnf install bubblewrap      # Fedora
+       sudo pacman -S bubblewrap        # Arch
+
+2. Install fsb, for Intel or ARM, whichever you have:
+
+       curl -fL https://github.com/thomassbooth/fsb/releases/latest/download/fsb-$(uname -m)-unknown-linux-musl.tar.gz | sudo tar -xz --no-same-owner -C /usr/local/bin
+
+3. On Ubuntu 24.04 or later, let bubblewrap make user namespaces, which Ubuntu keeps
+   programs from. This is for all programs that use bubblewrap, not only fsb:
+
+       sudo curl -fL -o /etc/apparmor.d/bwrap https://raw.githubusercontent.com/thomassbooth/fsb/main/packaging/apparmor-bwrap
+       sudo apparmor_parser -r /etc/apparmor.d/bwrap
+
+It needs Linux 6.7 or later, which `uname -r` shows. On an older one, such as Debian 12's,
+use `fsb --only-listed`.
+
+### With Rust
+
+    cargo install --git https://github.com/thomassbooth/fsb
+
+On Linux, steps 1 and 3 are needed too.
+
+### Update or remove
+
+To update, install it again. To remove it, delete `/usr/local/bin/fsb`, or run
+`cargo uninstall fsb` if you installed it with Rust. The agents' home folders, with their
+logins, are in `~/.fsb`.
+
+## What an agent can reach
 
 It gets this project and the internet, and nothing else of yours.
 
@@ -43,14 +83,7 @@ let it read one path or environment variable more. For something stricter:
   service, and `--allow DOMAIN` adds one. fsb names what it blocked. OpenCode needs
   `fsb --only-listed --local opencode --standalone` then.
 
-## Linux
-
-It needs the package `bubblewrap`, and Linux 6.7 or later unless you use `--only-listed`.
-Some systems, such as Ubuntu, keep programs from making user namespaces: fsb says so,
-and an AppArmor profile for `bwrap` allows it:
-
-    sudo cp packaging/apparmor-bwrap /etc/apparmor.d/bwrap
-    sudo apparmor_parser -r /etc/apparmor.d/bwrap
+## On Linux
 
 Linux can keep a file as it is but not keep one from being made. fsb removes a new
 `.mcp.json` and the like as soon as it is made, and tells you afterwards.
