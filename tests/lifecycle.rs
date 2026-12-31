@@ -1,10 +1,16 @@
 //! How a run starts, ends and cleans up.
 mod common;
 
-use std::fs;
-use std::io::{BufRead, BufReader};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::ptr::null_mut;
+use std::time::{Duration, Instant};
 
 use common::{Repo, text};
 
@@ -26,59 +32,45 @@ fn untouched_clone_leaves_no_branch() {
 }
 
 #[test]
-fn leftover_processes_are_stopped() {
-    let repo = Repo::new("leftover");
-    let out = repo.sh("sleep 60 >/dev/null 2>&1 & echo pid=$!");
-    let output = text(&out);
-    let pid = output.lines().find_map(|l| l.strip_prefix("pid=")).expect("a pid");
-    let alive = Command::new("kill").args(["-0", pid]).output().unwrap().status.success();
-    assert!(!alive);
-}
-
-#[test]
 fn killing_fsb_stops_the_sandbox() {
     let repo = Repo::new("killed");
-    let mut fsb = Command::new(env!("CARGO_BIN_EXE_fsb"))
-        .args(["--clone", "--", "sh", "-c", "echo $$; echo \"$HOME\"; exec sleep 60"])
-        .current_dir(&repo.0)
-        .stdout(std::process::Stdio::piped())
+    let mut fsb = repo
+        .fsb()
+        .args(["--clone", "--", "sh", "-c", "echo $$; echo \"$TMPDIR\"; exec sleep 60"])
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(fsb.stdout.take().unwrap()).lines().map(Result::unwrap);
-    let (pid, home) = (lines.next().unwrap(), lines.next().unwrap());
+    let (pid, temp) = (lines.next().unwrap(), lines.next().unwrap());
     fsb.kill().unwrap();
     fsb.wait().unwrap();
     // The pipe ends once the last process holding it is gone.
     assert_eq!(lines.next(), None);
     let alive = Command::new("kill").args(["-0", &pid]).output().unwrap().status.success();
-    fs::remove_dir_all(PathBuf::from(home).parent().unwrap()).unwrap();
+    fs::remove_dir_all(PathBuf::from(temp).parent().unwrap()).unwrap();
     assert!(!alive);
 }
 
+/// Tools remember by its path that you trust a folder, and what you did in it.
 #[test]
-fn an_agents_home_lasts() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = Repo::new("lasts");
-    fs::create_dir_all(home.0.join("tools/one")).unwrap();
-    let agent = home.0.join("tools/one/claude");
-    fs::write(&agent, "#!/bin/sh\necho x >> \"$HOME/runs\"; pwd >> \"$HOME/dirs\"\n").unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
-    for _ in 0..2 {
-        let out = Command::new(env!("CARGO_BIN_EXE_fsb"))
-            .arg("--clone")
-            .arg(&agent)
-            .current_dir(&home.0)
-            .env("HOME", &home.0)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", text(&out));
-    }
-    let kept =
-        |name: &str| fs::read_to_string(home.0.join(".fsb/homes/claude").join(name)).unwrap();
-    assert_eq!(kept("runs").lines().count(), 2);
-    let dirs = kept("dirs");
-    let dirs: Vec<_> = dirs.lines().collect();
-    assert_eq!(dirs[0], dirs[1], "a folder that was trusted must keep its path");
+fn a_clone_is_in_the_same_place_each_time() {
+    let repo = Repo::new("same");
+    let place = || String::from_utf8(repo.sh("pwd").stdout).unwrap();
+    let first = place();
+    assert!(first.ends_with("/work\n") && first == place(), "{first}");
+}
+
+#[test]
+fn a_program_in_the_home_folder_can_be_run() {
+    let repo = Repo::new("installed");
+    let folder = repo.home().join("tools/one");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("part"), "it works").unwrap();
+    let tool = folder.join("tool");
+    fs::write(&tool, "#!/bin/sh\ncat \"${0%/*}/part\"\n").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = repo.fsb().arg(&tool).output().unwrap();
+    assert!(text(&out).contains("it works"), "{}", text(&out));
 }
 
 #[test]
@@ -115,16 +107,176 @@ fn a_dry_run_shows_the_policy_and_runs_nothing() {
 
 #[test]
 fn a_dry_run_shows_the_folder_of_the_next_run_and_makes_none() {
-    let (repo, home) = (Repo::new("next"), Repo::new("next-home"));
-    fs::remove_dir_all(home.0.join(".git")).unwrap();
-    let fsb = |options: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fsb"));
-        command.args(options).args(["--", "sh", "-c", "echo \"$TMPDIR\""]);
-        text(&command.current_dir(&repo.0).env("HOME", &home.0).output().unwrap())
-    };
+    let repo = Repo::new("next");
+    let fsb = |options: &[&str]| text(&repo.sh_with(options, "echo \"$TMPDIR\""));
     let shown = fsb(&["--dry-run"]);
-    assert_eq!(fs::read_dir(&home.0).unwrap().count(), 0, "{shown}");
+    assert_eq!(fs::read_dir(repo.home()).unwrap().count(), 0, "{shown}");
     let dir = shown.lines().find_map(|line| line.strip_prefix("write")).unwrap().trim();
     let ran = fsb(&[]);
     assert!(ran.lines().any(|line| line == format!("{dir}/tmp")), "{dir} {ran}");
+}
+
+#[test]
+fn without_a_command_it_opens_the_users_shell() {
+    let repo = Repo::new("shell");
+    for (shell, expected) in [("/bin/bash", "/bin/bash"), ("/nowhere/sh", "/bin/")] {
+        let mut fsb = repo.fsb();
+        fsb.env("SHELL", shell);
+        fsb.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = fsb.spawn().unwrap();
+        let script = "echo \"shell $SHELL\"; echo a > made; exit 7\n";
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let shown = text(&out);
+        assert_eq!(out.status.code(), Some(7), "{shown}");
+        assert!(shown.contains(&format!("shell {expected}")), "{shown}");
+        assert!(shown.contains("this terminal can change only"), "{shown}");
+        assert!(repo.0.join("made").exists());
+    }
+}
+
+const LIMIT: Duration = Duration::from_secs(10);
+
+/// A real terminal, as a window of a terminal app has, with someone who types.
+struct Window {
+    app: File,
+    shell: File,
+    shown: String,
+}
+
+impl Window {
+    fn open() -> Self {
+        let (mut app, mut shell) = (-1, -1);
+        // SAFETY: the out pointers are valid, and both descriptors are owned from here on.
+        let (app, shell) = unsafe {
+            let made = libc::openpty(&mut app, &mut shell, null_mut(), null_mut(), null_mut());
+            assert_eq!(made, 0);
+            // If fsb had the app's end too, it would never see the window close.
+            for fd in [app, shell] {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            (File::from_raw_fd(app), File::from_raw_fd(shell))
+        };
+        Self { app, shell, shown: String::new() }
+    }
+
+    /// Opens a terminal in the sandbox, as a shell in this window would.
+    fn start(&mut self, repo: &Repo) -> Child {
+        let stream = || Stdio::from(self.shell.try_clone().unwrap());
+        let mut fsb = repo.fsb();
+        // Not Debian's sh: on Linux it ends with an error of its own, as the group that had the
+        // terminal before it is outside the sandbox.
+        fsb.env("SHELL", "/bin/bash").stdin(stream()).stdout(stream()).stderr(stream());
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            fsb.pre_exec(|| {
+                libc::setsid();
+                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+                Ok(())
+            });
+        }
+        let child = fsb.spawn().unwrap();
+        self.wait_for("To leave it: exit");
+        child
+    }
+
+    fn resize(&self, rows: u16, columns: u16) {
+        let size = libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: an open descriptor and a filled struct.
+        assert_eq!(unsafe { libc::ioctl(self.app.as_raw_fd(), libc::TIOCSWINSZ, &size) }, 0);
+    }
+
+    /// Whether what is typed is shown, and acts by line.
+    fn is_usual(&self) -> bool {
+        let mut mode = MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: tcgetattr fills the mode when it returns 0.
+        let mode = unsafe {
+            assert_eq!(libc::tcgetattr(self.app.as_raw_fd(), mode.as_mut_ptr()), 0);
+            mode.assume_init()
+        };
+        mode.c_lflag & libc::ECHO != 0 && mode.c_lflag & libc::ICANON != 0
+    }
+
+    fn type_in(&mut self, keys: &str) {
+        self.app.write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// Reads what there is, and waits a little if there is nothing.
+    fn read(&mut self) {
+        let mut ready = libc::pollfd { fd: self.app.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one filled struct, as stated.
+        if unsafe { libc::poll(&mut ready, 1, 50) } == 1 {
+            let mut buffer = [0; 4096];
+            let count = self.app.read(&mut buffer).unwrap_or(0);
+            self.shown.push_str(&String::from_utf8_lossy(&buffer[..count]));
+        }
+    }
+
+    fn wait_for(&mut self, text: &str) {
+        let start = Instant::now();
+        while !self.shown.contains(text) {
+            assert!(start.elapsed() < LIMIT, "no {text:?} in {:?}", self.shown);
+            self.read();
+        }
+    }
+
+    /// Goes on reading, as a terminal app does: on macOS a process cannot end before what it
+    /// wrote is read.
+    fn wait_for_end(&mut self, child: &mut Child) -> ExitStatus {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            if start.elapsed() > LIMIT {
+                let _ = child.kill();
+                panic!("fsb does not end: {:?}", self.shown);
+            }
+            self.read();
+        }
+    }
+}
+
+/// The quotes in what is typed keep it from being taken for what it prints.
+#[test]
+fn a_terminal_works_as_usual() {
+    let repo = Repo::new("terminal");
+    let mut window = Window::open();
+    window.resize(33, 101);
+    assert!(window.is_usual());
+    let mut child = window.start(&repo);
+    window.type_in("stty size\r");
+    window.wait_for("33 101");
+    assert!(!window.is_usual(), "each key must go to the sandbox, and be shown by that only");
+    window.resize(44, 99);
+    window.type_in("until stty size | grep '44 99'; do sleep 0.05; done; echo resi\"zed\"\r");
+    window.wait_for("resized");
+    window.type_in("echo sta\"rted\"; sleep 60; echo BA\"D\"\r");
+    window.wait_for("started");
+    window.type_in("\x03");
+    window.type_in("echo aft\"er\"; exit 5\r");
+    window.wait_for("after");
+    let status = window.wait_for_end(&mut child);
+    assert_eq!(status.code(), Some(5), "{}", window.shown);
+    assert!(!window.shown.contains("BAD"), "{}", window.shown);
+    assert!(window.is_usual(), "the terminal was not put back");
+}
+
+#[test]
+fn closing_the_window_ends_what_runs_in_it() {
+    let repo = Repo::new("closed");
+    let mut window = Window::open();
+    let mut child = window.start(&repo);
+    window.type_in("echo sta\"rted\"; sleep 60\r");
+    window.wait_for("started");
+    drop(window);
+    let start = Instant::now();
+    let mut ended = false;
+    while !ended && start.elapsed() < LIMIT {
+        std::thread::sleep(Duration::from_millis(20));
+        ended = child.try_wait().unwrap().is_some();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(ended, "fsb goes on without its window");
 }

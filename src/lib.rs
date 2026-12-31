@@ -31,6 +31,10 @@ pub fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     let options = cli::parse(env::args_os().skip(1))?;
+    if options.help {
+        print!("{}", cli::USAGE);
+        return Ok(ExitCode::SUCCESS);
+    }
     close_inherited_files();
     let facts = platform::discover(&options)?;
     let (id, cache) = (random_id()?, platform::cache_dir(&facts.home));

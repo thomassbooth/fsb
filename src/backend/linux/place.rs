@@ -30,7 +30,7 @@ impl Place {
                     if [io::ErrorKind::PermissionDenied, io::ErrorKind::ReadOnlyFilesystem]
                         .contains(&error.kind()) =>
                 {
-                    // The agent could make the folder writable, and then a repository.
+                    // The sandbox could make the folder writable, and then a repository.
                     return match path.parent() {
                         Some(folder) if can_be_opened_up(folder) => Err(error),
                         _ => Ok(None),

@@ -52,6 +52,7 @@ const READABLE_IN_ETC: &[&str] = &[
     "paths.d",
     "profile",
     "profile.d",
+    "profiles", // of users with Nix
     "protocols",
     "resolv.conf",
     "services",

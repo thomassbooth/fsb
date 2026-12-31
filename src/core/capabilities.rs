@@ -15,7 +15,7 @@ pub enum Support {
     Limited(String),
     /// Weaker because of how this machine is.
     Weaker(String),
-    /// Without it an agent could get out.
+    /// Without it the command could get out.
     Missing(String),
 }
 

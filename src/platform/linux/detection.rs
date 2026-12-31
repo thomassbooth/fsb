@@ -70,12 +70,12 @@ fn abstract_sockets(reachable: &[String]) -> Support {
     match reachable.first() {
         // Quoted, as any program can choose such a name.
         Some(name) => Support::Missing(format!(
-            "an agent could reach your other programs, and so all that is yours, through a \
+            "the sandbox could reach your other programs, and so all that is yours, through a \
              socket without a file: {name:?}. Linux 6.12 and later can close those. On an \
              older one use --only-listed, or end that program"
         )),
         None => Support::Weaker(
-            "before Linux 6.12, sockets without a file cannot be closed to an agent. None of \
+            "before Linux 6.12, sockets without a file cannot be closed to the sandbox. None of \
              your programs has one now, but one that starts later could"
                 .into(),
         ),
@@ -134,7 +134,7 @@ fn kept_files(files: &[Access]) -> Support {
     match unwatched.first() {
         None => Support::Full,
         Some((folder, error)) => Support::Weaker(format!(
-            "{} cannot be watched ({error}), so a file that the agent may not make there is \
+            "{} cannot be watched ({error}), so a file that the sandbox may not make there is \
              removed only when the run ends",
             folder.display()
         )),
@@ -178,7 +178,7 @@ fn repository_place(files: &[Access]) -> Support {
     });
     match folder {
         Some(folder) if can_be_opened_up(folder) => Support::Missing(format!(
-            "{} is yours but not writable, so an agent could be the first to make a git \
+            "{} is yours but not writable, so the sandbox could be the first to make a git \
              repository there: make it writable, or use --clone",
             folder.display()
         )),
@@ -187,7 +187,7 @@ fn repository_place(files: &[Access]) -> Support {
 }
 
 /// Whether files cannot be made in a folder now, but its owner is free to change that, and
-/// so is an agent.
+/// so is the sandbox.
 pub fn can_be_opened_up(folder: &Path) -> bool {
     const WRITABLE: u32 = 0o300;
     // SAFETY: always succeeds.

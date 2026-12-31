@@ -3,9 +3,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::{
-    Access, Facts, LocalServers, Network, Options, Policy, Result, Workspace, agents, protected,
-};
+use super::{Access, Facts, LocalServers, Network, Options, Policy, Result, Workspace, protected};
 
 const DOMAINS: &[&str] = &[
     "github.com",
@@ -23,15 +21,25 @@ const DOMAINS: &[&str] = &[
     "sum.golang.org",
 ];
 
-const PASSED_ENV: &[&str] = &["PATH", "TERM", "COLORTERM", "LANG", "LC_ALL", "LC_CTYPE"];
+const PASSED_ENV: &[&str] = &[
+    "PATH",
+    "TERM",
+    "COLORTERM",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "USER",
+    "LOGNAME",
+    // Without these, a shell on a system with Nix makes a new PATH, with less in it.
+    "__NIX_DARWIN_SET_ENVIRONMENT_DONE",
+    "__NIXOS_SET_ENVIRONMENT_DONE",
+];
 
 /// `dir` is a folder for this run alone.
 pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
-    let agent = agents::chosen(options);
-    let home = match agent {
-        Some(agent) => facts.home.join(".fsb/homes").join(agent),
-        None => dir.join("home"),
-    };
+    let own = facts.home.join(".fsb");
+    let project = own.join("projects").join(project_name(project(facts)));
+    let (home, state) = (project.join("home"), project.join("state"));
     let temp = dir.join("tmp");
     let (workspace, start) = workspace(options, facts, dir)?;
 
@@ -48,22 +56,63 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
         files.extend(protected::settings(root));
     }
 
-    let mut command = options.command.clone();
     // By its path, so that what the shell would find is what runs.
-    command[0] = facts.program.clone().into();
-    let (network, mut notes) = network(options, facts, agent);
+    let arguments = options.command.iter().skip(1).cloned();
+    let command = [facts.program.clone().into()].into_iter().chain(arguments).collect();
+    let (network, mut notes) = network(options, facts);
+    if options.command.is_empty() {
+        let root = workspace.root().display();
+        notes.push(format!("this terminal can change only {root}. To leave it: exit"));
+    }
     if facts.git.is_none() && !options.clone {
         notes.push(
-            "this is not a git repository. If you want one, run git init first: the agent cannot"
+            "this is not a git repository. If you want one, run git init first: the sandbox cannot"
                 .into(),
         );
     }
     let env = env(options, facts, &home, &temp, &workspace);
     let system = facts.system.clone();
-    Ok(Policy { command, start, workspace, home, temp, system, files, network, env, notes })
+    Ok(Policy {
+        command,
+        start,
+        workspace,
+        home,
+        setup: own.join("setup"),
+        state,
+        temp,
+        system,
+        files,
+        network,
+        env,
+        notes,
+    })
 }
 
-/// Where the agent works, and the folder in it where it starts.
+/// What has a home of its own. Worktrees of a repository share its git folder, so they can
+/// affect each other anyway, and one home does for all of them.
+fn project(facts: &Facts) -> &Path {
+    match &facts.git {
+        Some(git) if git.common_dir.ends_with(".git") => {
+            git.common_dir.parent().unwrap_or(&git.common_dir)
+        }
+        Some(git) => &git.common_dir,
+        None => &facts.start,
+    }
+}
+
+/// A folder name for a project, which is the same each time.
+pub fn project_name(project: &Path) -> String {
+    let name = project.file_name().unwrap_or_default().to_string_lossy();
+    let plain = |c: &char| c.is_ascii_alphanumeric() || *c == '-' || *c == '_';
+    let name: String = name.chars().filter(plain).take(24).collect();
+    // FNV-1a, to tell apart projects of one name.
+    let bytes = project.as_os_str().as_encoded_bytes().iter();
+    let hash = bytes
+        .fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193));
+    format!("{name}-{hash:08x}")
+}
+
+/// Where the command works, and the folder in it where it starts.
 fn workspace(options: &Options, facts: &Facts, dir: &Path) -> Result<(Workspace, PathBuf)> {
     if options.clone {
         let root = dir.join("work");
@@ -86,10 +135,10 @@ fn workspace(options: &Options, facts: &Facts, dir: &Path) -> Result<(Workspace,
 }
 
 /// The network, and what the user should know about it.
-fn network(options: &Options, facts: &Facts, agent: Option<&str>) -> (Network, Vec<String>) {
+fn network(options: &Options, facts: &Facts) -> (Network, Vec<String>) {
     let local_servers = options.local_servers.clone();
     if options.only_listed {
-        let usual = DOMAINS.iter().chain(agent.map_or(&[][..], agents::domains));
+        let usual = DOMAINS.iter();
         let domains = usual.map(|domain| domain.to_string()).chain(options.domains.clone());
         return (Network::Listed { domains: domains.collect(), local_servers }, Vec::new());
     }
@@ -99,7 +148,7 @@ fn network(options: &Options, facts: &Facts, agent: Option<&str>) -> (Network, V
     let busy = facts.busy_ports.iter().copied().filter(|port| !open.contains(port));
     // These ports are closed for every machine, and the internet needs a few.
     let (needed, closed) = busy.partition::<Vec<_>, _>(|port| [22, 80, 443].contains(port));
-    let note = |port| format!("the agent can reach the server on port {port} of this machine");
+    let note = |port| format!("the sandbox can reach the server on port {port} of this machine");
     (Network::Open { closed }, needed.into_iter().map(note).collect())
 }
 
@@ -120,8 +169,9 @@ fn env(
     let mut set = |name: &str, value: OsString| env.insert(name.into(), value);
     set("HOME", home.into());
     set("TMPDIR", temp.into());
+    // Claude Code does not go by TMPDIR, and /tmp is shut.
     set("CLAUDE_CODE_TMPDIR", temp.into());
-    set("SHELL", facts.shell.into());
+    set("SHELL", facts.shell.clone().into());
     if let Some(rustup) = &facts.rustup {
         set("RUSTUP_HOME", rustup.into());
     }
@@ -150,14 +200,14 @@ mod tests {
     use super::*;
 
     fn options() -> Options {
-        Options { command: vec!["claude".into(), "-p".into()], ..Default::default() }
+        Options { command: vec!["tool".into(), "-p".into()], ..Default::default() }
     }
 
     fn facts() -> Facts {
         Facts {
             home: "/home/me".into(),
             start: "/home/me/app/src".into(),
-            program: "/usr/bin/claude".into(),
+            program: "/usr/bin/tool".into(),
             git: Some(Git {
                 root: "/home/me/app".into(),
                 dir: "/home/me/app/.git".into(),
@@ -183,10 +233,39 @@ mod tests {
         });
         assert_eq!(
             writes.collect::<Vec<_>>(),
-            ["/run", "/home/me/.fsb/homes/claude", "/home/me/app", "/home/me/app/.git"]
+            ["/run", policy.home.to_str().unwrap(), "/home/me/app", "/home/me/app/.git"]
         );
+        let projects = Path::new("/home/me/.fsb/projects");
+        assert!(policy.home.starts_with(projects) && policy.home.ends_with("home"));
         assert_eq!(policy.start, Path::new("/home/me/app/src"));
-        assert_eq!(policy.command, ["/usr/bin/claude", "-p"]);
+        assert_eq!(policy.command, ["/usr/bin/tool", "-p"]);
+        let terminal = Options { command: vec![], ..options() };
+        assert_eq!(
+            build(&terminal, &facts(), Path::new("/run")).unwrap().command,
+            ["/usr/bin/tool"]
+        );
+    }
+
+    /// Only what shares a git folder shares a home.
+    #[test]
+    fn each_project_has_a_home_of_its_own() {
+        let home = |(root, git): &(&str, Option<(&str, &str)>)| {
+            let git = git.map(|(dir, common_dir)| Git {
+                root: root.into(),
+                dir: dir.into(),
+                common_dir: common_dir.into(),
+                ..Default::default()
+            });
+            policy(&options(), &Facts { start: root.into(), git, ..facts() }).home
+        };
+        let git = |layout: &(&str, Option<(&'static str, &'static str)>)| layout.1.map(|git| git.1);
+        for (a, b) in LAYOUTS.iter().flat_map(|a| LAYOUTS.iter().map(move |b| (a, b))) {
+            // A folder keeps its home if it becomes a repository.
+            let same =
+                git(a).unwrap_or("/home/me/app/.git") == git(b).unwrap_or("/home/me/app/.git");
+            assert_eq!(home(a) == home(b), same, "{a:?} {b:?}");
+        }
+        assert_ne!(home(&("/a/app", None)), home(&("/b/app", None)));
     }
 
     #[test]
@@ -219,7 +298,7 @@ mod tests {
             policy(&Options { env: vec!["TOKEN".into(), "HOME".into()], ..options() }, &facts);
         let value = |name: &str| policy.env.get(std::ffi::OsStr::new(name));
         assert!(value("TERM").is_some() && value("TOKEN").is_some() && value("OTHER").is_none());
-        assert_eq!(value("HOME").unwrap(), "/home/me/.fsb/homes/claude");
+        assert_eq!(value("HOME").unwrap(), policy.home.as_os_str());
         let shown = policy.to_string();
         assert!(shown.contains("TOKEN") && !shown.contains("leaked"), "{shown}");
     }
@@ -253,15 +332,14 @@ mod tests {
             Some(("/home/me/app/.git/modules/sub", "/home/me/app/.git/modules/sub")),
         ),
         ("/home/me/tree", Some(("/home/me/app.git/worktrees/tree", "/home/me/app.git"))),
+        ("/home/me/two", Some(("/home/me/app.git/worktrees/two", "/home/me/app.git"))),
     ];
 
     #[test]
     fn every_project_is_open_but_for_what_runs_outside() {
         for (root, git) in LAYOUTS {
             for hooks in [None, Some(".husky"), Some("/home/me/hooks")] {
-                for (agent, read) in
-                    [(None, None), (Some("pi"), Some(*root)), (None, Some("/data"))]
-                {
+                for read in [None, Some(*root), Some("/data")] {
                     let facts = Facts {
                         start: root.into(),
                         reads: read.iter().map(PathBuf::from).collect(),
@@ -275,9 +353,8 @@ mod tests {
                         }),
                         ..facts()
                     };
-                    let live = Options { agent: agent.map(String::from), ..options() };
-                    let files = policy(&live, &facts).files;
-                    let case = format!("{root} {git:?} {hooks:?} {agent:?} {read:?}");
+                    let Policy { files, home, setup, state, .. } = policy(&options(), &facts);
+                    let case = format!("{root} {git:?} {hooks:?} {read:?}");
                     let is = |path: &str, expected: bool| {
                         assert_eq!(writable(&files, path), expected, "{path} in {case}");
                     };
@@ -321,11 +398,16 @@ mod tests {
                             None => {}
                         }
                     }
-                    let home = agent.unwrap_or("claude");
-                    is(&format!("/home/me/.fsb/homes/{home}/a"), true);
-                    let cloned = policy(&Options { clone: true, ..live }, &facts).files;
+                    is(home.join("a").to_str().unwrap(), true);
+                    let other = home.parent().unwrap().with_file_name("other-1/home");
+                    let own = [setup, state, other].map(|path| path.join("a"));
+                    let cloned = policy(&Options { clone: true, ..options() }, &facts).files;
                     for files in [&files, &cloned] {
-                        for path in ["/home/me/.ssh/id", "/home/me/.fsb/homes/codex/a", "/etc/a"] {
+                        for path in ["/home/me/.ssh/id", "/etc/a"] {
+                            assert!(!reachable(files, path), "{path} in {case}");
+                        }
+                        for path in &own {
+                            let path = path.to_str().unwrap();
                             assert!(!reachable(files, path), "{path} in {case}");
                         }
                     }

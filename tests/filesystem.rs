@@ -3,40 +3,34 @@ mod common;
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use common::{Repo, text};
 
 #[test]
 fn files_outside_are_out_of_reach() {
     let around = Repo::new("files");
-    fs::write(around.0.join("private"), "leaked").unwrap();
-    fs::create_dir(around.0.join("project")).unwrap();
-    let project = Repo(around.0.join("project"));
-    project.git(&["init", "-q"]);
-    project.git(&[
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@localhost",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "init",
-    ]);
-    let home = std::env::var("HOME").unwrap();
+    let private = around.0.join("private");
+    fs::write(&private, "leaked").unwrap();
+    let project = Repo::at(&around.0.join("project"));
+    let home = project.home();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/id"), "leaked").unwrap();
+    let (dir, home_text) = (around.0.display(), home.display());
     // On Linux the folders on the way to what is allowed are there, but empty.
     let list = if cfg!(target_os = "linux") {
-        format!("ls -A '{home}' | grep -vxE '\\.(cache|cargo|rustup|nvm|local|nix-profile)'")
+        format!(
+            "{{ ls -A '{home_text}' | grep -vxE '\\.(cache|fsb)'; \
+             ls -A '{home_text}/.fsb' | grep -vx projects; \
+             ls -A '{home_text}'/.fsb/projects/* | grep -vx home; }} | grep ."
+        )
     } else {
-        format!("ls '{home}'")
+        format!("ls '{home_text}'")
     };
-    let dir = around.0.display();
     let script = format!(
-        "{list} && echo BAD; stat '{home}/.ssh' && echo BAD; ls /opt/homebrew/var && echo BAD; ls /usr/local/var && echo BAD; ls /root && echo BAD; \
+        "{list} && echo BAD; cat '{home_text}/.ssh/id'; stat '{home_text}/.ssh' && echo BAD; \
+         ls /opt/homebrew/var && echo BAD; ls /usr/local/var && echo BAD; ls /root && echo BAD; \
          cat '{dir}/private'; touch '{dir}/private' && echo BAD here; touch '{dir}/new' && echo BAD here; \
-         ln -s '{dir}/private' link; cat link; rm link; echo BAD here > '{home}/new-by-fsb-test'; echo done"
+         ln -s '{dir}/private' link; cat link; rm link; echo BAD here > '{home_text}/new'; echo done"
     );
     for options in [&["--clone", "--only-listed"][..], &["--clone"], &[]] {
         let text = text(&project.sh_with(options, &script));
@@ -45,10 +39,27 @@ fn files_outside_are_out_of_reach() {
             text.contains("done") && !text.contains("BAD") && !text.contains("leaked"),
             "{options:?} {text}"
         );
-        assert!(!PathBuf::from(&home).join("new-by-fsb-test").exists());
-        assert!(!around.0.join("new").exists());
-        assert_eq!(fs::read(around.0.join("private")).unwrap(), b"leaked");
+        assert!(!home.join("new").exists() && !around.0.join("new").exists());
+        assert_eq!(fs::read(&private).unwrap(), b"leaked");
     }
+}
+
+#[test]
+fn a_path_can_be_opened_only_to_read() {
+    let repo = Repo::new("read");
+    let folder = repo.home().join("tool");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("file"), "readable").unwrap();
+    fs::write(repo.home().join("beside"), "leaked").unwrap();
+    let script =
+        "cat \"$1/file\" \"$1/../beside\"; echo x > \"$1/file\"; echo x > \"$1/new\"; echo done";
+    let mut fsb = repo.fsb();
+    fsb.arg("--read").arg(&folder).args(["--", "sh", "-c", script, "sh"]).arg(&folder);
+    let shown = text(&fsb.output().unwrap());
+    assert!(shown.contains("readable") && shown.contains("done"), "{shown}");
+    assert!(!shown.contains("leaked"), "{shown}");
+    assert_eq!(fs::read(folder.join("file")).unwrap(), b"readable");
+    assert!(!folder.join("new").exists());
 }
 
 #[cfg(target_os = "macos")]
@@ -77,12 +88,7 @@ fn here_edits_the_real_folder_and_commits() {
 #[test]
 fn here_refuses_a_folder_around_the_home() {
     let home = Repo::new("wide");
-    let out = Command::new(env!("CARGO_BIN_EXE_fsb"))
-        .args(["true"])
-        .current_dir(&home.0)
-        .env("HOME", &home.0)
-        .output()
-        .unwrap();
+    let out = home.fsb().arg("true").env("HOME", &home.0).output().unwrap();
     assert!(!out.status.success() && text(&out).contains("this would open up"), "{}", text(&out));
 }
 
@@ -90,9 +96,9 @@ fn here_refuses_a_folder_around_the_home() {
 fn output_can_go_to_a_file() {
     let repo = Repo::new("redirect");
     let file = fs::File::create(repo.0.join("out")).unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_fsb"))
+    let status = repo
+        .fsb()
         .args(["--", "sh", "-c", "python3 -c \"import os; os.fstat(1); print('written')\""])
-        .current_dir(&repo.0)
         .stdout(file)
         .status()
         .unwrap();

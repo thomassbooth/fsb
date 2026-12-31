@@ -1,29 +1,29 @@
 //! The command line.
 use std::ffi::OsString;
 
-use crate::core::{LocalServers, Options, Result, agents};
+use crate::core::{LocalServers, Options, Result};
 
-const USAGE: &str = "\
-usage: fsb [OPTIONS] [--] COMMAND [ARGS...]
+pub const USAGE: &str = "\
+usage: fsb [OPTIONS] [--] [COMMAND [ARGS...]]
 
-Runs a coding agent, or any other COMMAND, with this project and the internet, and
-nothing else of yours: not your other files, keys, environment or local servers.
+Opens a terminal, or runs COMMAND, with this project and the internet, and nothing else
+of yours: not your other files, keys, environment or local servers.
 
 It works in this very folder, or all of the git repository that it is in. Git's hooks
-and config, and settings of editors and agents, cannot be changed.
+and config, and settings of editors and coding agents, cannot be changed.
 
-Each agent has a home folder of its own in ~/.fsb/homes, so you log in once.
+Each project has a home folder of its own, which lasts. What you put in ~/.fsb/setup is
+copied to all of them.
 
   --clone          work in a clone, and bring changes back as a branch, fsb/<id>
-  --only-listed    allow only HTTPS to common package registries, GitHub and the
-                   agent's own service
+  --only-listed    allow only HTTPS to common package registries and GitHub
   --allow DOMAIN   as --only-listed, with DOMAIN too, or *.DOMAIN for its subdomains
   --read PATH      also allow reading PATH
   --env NAME       pass the environment variable NAME in
   --local [PORT]   also allow connecting to the server on PORT of this machine, such as
                    a local model, or without PORT to all servers on it
-  --agent NAME     treat COMMAND as the agent NAME; the usual ones are known
-  --dry-run        show what COMMAND would be allowed, without running it
+  --dry-run        show what would be allowed, without running it
+  --help           show this
 ";
 
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Options> {
@@ -38,6 +38,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Options> {
             "--clone" => Some(&mut options.clone),
             "--only-listed" => Some(&mut options.only_listed),
             "--dry-run" => Some(&mut options.dry_run),
+            "--help" => Some(&mut options.help),
             _ => None,
         };
         if let Some(switch) = switch {
@@ -53,14 +54,12 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             continue;
         }
-        if !["--agent", "--allow", "--read", "--env"].contains(&flag.as_str()) {
+        if !["--allow", "--read", "--env"].contains(&flag.as_str()) {
             return Err(format!("unknown option {flag}\n\n{USAGE}").into());
         }
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
         let value = value.into_string().map_err(|_| format!("{flag} needs UTF-8 text"))?;
         match flag.as_str() {
-            "--agent" if agents::is_name(&value) => options.agent = Some(value),
-            "--agent" => return Err(format!("--agent {value}: not a name").into()),
             "--allow" => {
                 options.only_listed = true;
                 options.domains.push(value.to_ascii_lowercase());
@@ -70,9 +69,6 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Options> {
         }
     }
     options.command = args.collect();
-    if options.command.is_empty() {
-        return Err(USAGE.into());
-    }
     Ok(options)
 }
 
@@ -90,7 +86,7 @@ mod tests {
     use super::*;
 
     const WORDS: &[&str] =
-        &["--clone", "--dry-run", "--allow", "--env", "--local", "--", "5432", "claude", "-x"];
+        &["--clone", "--dry-run", "--allow", "--env", "--local", "--", "5432", "tool", "-x"];
 
     fn parsed(words: &[&str]) -> Option<Options> {
         parse(words.iter().map(OsString::from)).ok()
@@ -111,7 +107,10 @@ mod tests {
                 accepted += 1;
                 let command: Vec<_> = options.command.iter().map(|w| w.to_str().unwrap()).collect();
                 let before = &line[..line.len() - command.len()];
-                assert!(!command.is_empty() && line.ends_with(&command), "{line:?}");
+                assert!(line.ends_with(&command), "{line:?}");
+                if command.is_empty() {
+                    continue;
+                }
                 assert!(!command[0].starts_with('-') || before.last() == Some(&"--"), "{line:?}");
                 for word in WORDS {
                     let mut longer = options.clone();
@@ -127,10 +126,10 @@ mod tests {
     #[test]
     fn local_takes_a_port_if_one_follows() {
         let servers = |words: &[&str]| parsed(words).map(|options| options.local_servers);
-        assert_eq!(servers(&["--local", "claude"]), Some(LocalServers::All));
-        assert_eq!(servers(&["--local", "65535", "claude"]), Some(LocalServers::Only(vec![65535])));
+        assert_eq!(servers(&["--local", "tool"]), Some(LocalServers::All));
+        assert_eq!(servers(&["--local", "65535", "tool"]), Some(LocalServers::Only(vec![65535])));
         for port in ["0", "65536"] {
-            assert_eq!(servers(&["--local", port, "claude"]), None);
+            assert_eq!(servers(&["--local", port, "tool"]), None);
         }
     }
 }

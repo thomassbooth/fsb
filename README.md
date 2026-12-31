@@ -1,16 +1,20 @@
 # fsb
 
-A light runtime for the coding agents you already use. It starts an agent, or any
-other command, limits what it can reach, and cleans up after it. There is no VM and
-no background service. It uses what the system has: Seatbelt on macOS, and on Linux
-bubblewrap and Landlock.
+A light sandbox for macOS and Linux. It opens a terminal that can reach one project and the
+internet, and nothing else of yours. Run coding agents, installs and builds in it as you
+always do. There is no VM and no background service. It uses what the system has: Seatbelt
+on macOS, and on Linux bubblewrap and Landlock.
 
     cd my-project
-    fsb claude            # or any other agent
-    fsb -- npm test       # or any other command
-    fsb --dry-run claude  # shows what it would be allowed, without running it
+    fsb                   # a terminal in the sandbox; exit leaves it
+    fsb npm test          # or only one command
+    fsb --dry-run         # shows what would be allowed, without running anything
+    fsb --help            # all options
 
 ## Install
+
+**There is no release yet, so for now install it [with Rust](#with-rust).** The downloads
+below work from the first release on.
 
 ### macOS
 
@@ -41,7 +45,7 @@ On Intel, use `fsb-x86_64-apple-darwin.tar.gz` instead. Nothing else is needed.
 
 It needs Linux 6.7 or later, which `uname -r` shows. On an older one, such as Debian 12's,
 use `fsb --only-listed`. Before 6.12, that is also needed on a desktop: fsb says so and does
-not start otherwise, as an agent could reach the display and read what you type.
+not start otherwise, as the sandbox could reach the display and read what you type.
 
 ### With Rust
 
@@ -52,10 +56,10 @@ On Linux, steps 1 and 3 are needed too.
 ### Update or remove
 
 To update, install it again. To remove it, delete `/usr/local/bin/fsb`, or run
-`cargo uninstall fsb` if you installed it with Rust. The agents' home folders, with their
-logins, are in `~/.fsb`.
+`cargo uninstall fsb` if you installed it with Rust. The projects' home folders, with the
+logins in them, and your setup are in `~/.fsb`.
 
-## What an agent can reach
+## What the sandbox can reach
 
 It gets this project and the internet, and nothing else of yours.
 
@@ -66,30 +70,45 @@ It gets this project and the internet, and nothing else of yours.
   Keychain are out of reach.
 - **Kept as they are:** git's hooks and config, and settings that other programs act
   on, such as `.vscode`, `.envrc`, `.mcp.json` and `.claude/settings.json`.
-- **New repositories:** outside a git repository the agent cannot make one there, as your
+- **New repositories:** outside a git repository it cannot make one there, as your
   own git would obey its config. If you want one, run `git init` before fsb. It can make
   them in folders of the project, and fsb names those afterwards: look at their
   `.git/config` and `.git/hooks` before you use git there.
 - **Internet:** open. It can run servers of its own, but not reach those that were
   already running on your machine. Their port numbers are closed for other machines too,
   except 22, 80 and 443: fsb says so if one of yours is on those.
-- **Environment:** only basics such as `PATH` and `TERM` are passed in.
-- **Home:** each agent has one of its own in `~/.fsb/homes`, so you log in once.
-  One that fsb does not know gets its own with `--agent NAME`.
+- **Environment:** only basics such as `PATH`, `TERM` and your user name are passed in.
+- **Home:** each project has a home folder of its own, in `~/.fsb/projects`. It lasts, so
+  you sign in to a tool once for each project. What a bad package or skill leaves in one
+  does not run in another. The worktrees of a repository share theirs.
 - **Afterwards:** whatever it left running is stopped.
+
+### Your own settings
+
+A new home is empty. What you want in all of them goes in `~/.fsb/setup`, laid out like a
+home folder. The sandbox cannot reach that. For example:
+
+    mkdir -p ~/.fsb/setup/.claude
+    cp -L ~/.zshrc ~/.fsb/setup/
+    cp -RL ~/.claude/settings.json ~/.claude/skills ~/.fsb/setup/.claude/
+
+Before each run, fsb copies to the home what is new or changed there, and removes what you
+have taken out. Copy only what you trust and every project may read. Leave out logins, and
+all of a folder such as `~/.claude`: your conversations from other projects are in it.
+
+### Allow more, or less
 
 For a model on your own machine, open its port, such as Ollama's:
 
-    fsb --local 11434 opencode
+    fsb --local 11434
 
-`--local` without a port opens all servers on your machine. `--read PATH` and `--env NAME`
-let it read one path or environment variable more. For something stricter:
+`--local` without a port opens all servers on your machine. `--read PATH` lets it read one
+more file or folder, and `--env NAME` passes one more variable in. For something stricter:
 
 - `--clone` works in a clone, and brings changes back as a branch, `fsb/<id>`. Your
   uncommitted changes are not in it.
-- `--only-listed` allows only HTTPS to package registries, GitHub and the agent's own
-  service, and `--allow DOMAIN` adds one. fsb names what it blocked. OpenCode needs
-  `fsb --only-listed --local opencode --standalone` then.
+- `--only-listed` allows only HTTPS to package registries and GitHub, and `--allow DOMAIN`
+  adds one, such as `api.anthropic.com`. fsb names what it blocked.
 
 ## On Linux
 
@@ -97,22 +116,28 @@ Linux can keep a file as it is but not keep one from being made. fsb removes a n
 `.mcp.json` and the like as soon as it is made, and tells you afterwards. Outside a
 repository it puts an empty `.git` folder there during the run, so that none can be made.
 
-## Codex
+## Tools that need more
 
-On macOS, Codex's own sandbox has to be off, as one cannot be inside another:
-`--dangerously-bypass-approvals-and-sandbox`. That turns off its questions too.
+- **Installed in your home folder:** most programs there are out of reach, as they can be
+  beside private files. Install them in the sandbox, or let it read their folder with
+  `--read`. Homebrew, Nix, `~/.cargo/bin` and `~/.rustup` can be read already.
+- **With a sandbox of their own:** on macOS that has to be off, as one cannot be inside
+  another. For Codex: `--dangerously-bypass-approvals-and-sandbox`, which turns off its
+  questions too.
+- **That keep a login in the Keychain:** it is out of reach, so they need an API key or a
+  file. Claude Code and Codex use a file by themselves.
 
 ## Limits
 
 - Code still runs on your own machine's kernel. This contains mistakes and bad packages;
   use a VM for code you believe is malicious.
-- An agent that is tricked can send out what it can read: the project, with any secrets
-  in it, and the login in its own home folder. It can also delete the project's files.
-- It can reach other devices on your network, and servers you start after it. On Linux,
+- What runs in it can send out what it can read: the project, with any secrets in it, and
+  all logins in the project's home folder. It can also delete the project's files.
+- It can reach other devices on your network, and servers you start later. On Linux,
   only TCP servers that were there before are closed to it, not UDP ones.
 - There are no memory or CPU limits.
 - Your SSH keys and git logins are out of reach, so push from outside.
-- Look at what an agent wrote before you run it: that runs outside the sandbox.
+- Look at what was written there before you run it outside the sandbox.
 - Apple has deprecated `sandbox-exec`, though it still ships with macOS.
 
 ## Layout
@@ -124,15 +149,16 @@ with a folder for each system, and `execution` starts it, waits and cleans up.
 
 ## Tests
 
-`cargo test`, and `tests/linux/run.sh` for Linux from a Mac with Docker.
+`cargo test`, and `tests/linux/run.sh` for Linux from a Mac with Docker. They start real
+sandboxes, each with a made-up home folder, so they do not touch your own `~/.fsb`.
 
 ## Releasing
 
 Set the new version in `Cargo.toml`, run `cargo check` to have it in `Cargo.lock` too, and
-merge that. Then tag it on `main`:
+merge that. Then tag it on `main`, with that version in place of `X.Y.Z`:
 
-    git tag v0.1.0
-    git push origin v0.1.0
+    git tag vX.Y.Z
+    git push origin vX.Y.Z
 
 GitHub tests fsb on macOS and Linux, on Intel and ARM, and publishes the four packages
 with their checksums if all pass. Nothing else is built or tested there, so run the tests on

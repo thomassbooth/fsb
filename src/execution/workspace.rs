@@ -1,4 +1,4 @@
-//! Makes the folders of a run, and the clone if the agent works in one.
+//! Makes the folders of a run, and the clone if the sandbox works in one.
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -6,7 +6,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::core::{Policy, Result, Workspace};
+use crate::core::{Policy, Result, Workspace, project_name};
 use crate::git::git;
 
 /// A run's own folder, which goes when the run ends.
@@ -111,20 +111,10 @@ fn make_dir(root: &Path, repo: Option<&Path>, id: &str) -> Result<PathBuf> {
     Err(format!("too many sandboxes in {}", root.display()).into())
 }
 
-/// The names a run's folder can have. A repository gets the same few each time, as agents
+/// The names a run's folder can have. A repository gets the same few each time, as programs
 /// remember by its path that you trust a folder, and its conversations.
 fn names(repo: Option<&Path>, id: &str) -> impl Iterator<Item = String> {
-    let stem = repo.map(|repo| {
-        let name = repo.file_name().unwrap_or_default().to_string_lossy();
-        let plain = |c: &char| c.is_ascii_alphanumeric() || *c == '-' || *c == '_';
-        let name: String = name.chars().filter(plain).take(24).collect();
-        // FNV-1a, to tell apart repositories of one name.
-        let bytes = repo.as_os_str().as_encoded_bytes().iter();
-        let hash = bytes.fold(0x811c_9dc5_u32, |hash, byte| {
-            (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
-        });
-        format!("{name}-{hash:08x}")
-    });
+    let stem = repo.map(project_name);
     let last = if stem.is_some() { 999 } else { 1 };
     let id = id.to_string();
     (1..=last).map(move |number| match &stem {

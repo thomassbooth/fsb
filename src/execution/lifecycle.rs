@@ -6,6 +6,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus, Output, Stdio};
 
+use super::home;
 use super::proxy;
 use super::terminal::Terminal;
 use super::watchdog::{self, Watchdog};
@@ -152,6 +153,7 @@ pub fn supervise<B: SandboxBackend>(id: String, dir: RunDir, policy: Policy) -> 
     let watchdog = Watchdog::start(&id)?;
     watchdog::forward_signals();
     workspace::prepare(&policy)?;
+    home::set_up(&policy)?;
     let repositories = match &policy.workspace {
         Workspace::Live { root } => workspace::repositories(root),
         _ => Default::default(),
@@ -182,9 +184,9 @@ pub fn supervise<B: SandboxBackend>(id: String, dir: RunDir, policy: Policy) -> 
     let keep = match &sandbox.policy.workspace {
         Workspace::Live { root } => {
             for made in workspace::repositories(root).difference(&repositories) {
-                // Quoted, as the agent chose the name and this is a terminal.
+                // Quoted, as the sandbox chose the name and this is a terminal.
                 eprintln!(
-                    "fsb: the agent made a git repository in {:?}: look at .git/config and \
+                    "fsb: a git repository was made in {:?}: look at .git/config and \
                      .git/hooks there before you use git in it",
                     made.strip_prefix(root).unwrap_or(made)
                 );
