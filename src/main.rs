@@ -229,7 +229,7 @@ impl Sandbox {
         }
         let path = env::var_os("PATH").unwrap_or_default();
         child.env("PATH", &path);
-        isolation::add_tools(&mut child, &path);
+        isolation::add_tools(&mut child, &path, &self.dir);
         child.envs(self.workspace.env());
         let slave = terminal.map(Terminal::slave_fd);
         // SAFETY: only async-signal-safe calls between fork and exec.
@@ -367,6 +367,7 @@ fn run() -> Result<ExitStatus> {
         return Err("a path is not UTF-8".into());
     }
     fs::create_dir(dir.join("tmp"))?;
+    isolation::prepare(&dir)?;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&agent_home)?;
     // By its path, so that what the shell would find is what runs.
     options.command[0] = program.clone().into();

@@ -163,11 +163,25 @@ fn show_parents(out: &mut String, path: &Path) {
     }
 }
 
+const CERTIFICATES: &str = "certificates.pem";
+
+/// Puts the public root certificates in a sandbox's folder, as the keychains are out of
+/// reach. They come from macOS's own list: /etc/ssl/cert.pem lacks some that it trusts.
+/// Only for before the sandbox starts, which could put a link in the file's place.
+pub fn prepare(dir: &Path) -> Result<()> {
+    let list = "/System/Library/Keychains/SystemRootCertificates.keychain";
+    let output =
+        Command::new("/usr/bin/security").args(["find-certificate", "-a", "-p", list]).output()?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return Err("could not read the root certificates of macOS".into());
+    }
+    Ok(fs::write(dir.join(CERTIFICATES), output.stdout)?)
+}
+
 /// Puts Apple's real tools ahead of the stubs in /usr/bin. The stubs share a cache
 /// outside the sandbox and print an error on each run when they cannot write it.
-pub fn add_tools(command: &mut Command, path: &OsStr) {
-    // The keychains are out of reach, so name the public root certificates.
-    command.env("SSL_CERT_FILE", "/etc/ssl/cert.pem");
+pub fn add_tools(command: &mut Command, path: &OsStr, dir: &Path) {
+    command.env("SSL_CERT_FILE", dir.join(CERTIFICATES));
     let root =
         developer_folder().unwrap_or_else(|| PathBuf::from("/Library/Developer/CommandLineTools"));
     let sdk = ["SDKs/MacOSX.sdk", "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"]

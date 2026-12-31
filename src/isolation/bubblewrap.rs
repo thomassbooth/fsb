@@ -42,7 +42,11 @@ pub fn cache_dir(home: &Path) -> PathBuf {
 
 pub const SHELL: &str = "/bin/sh";
 
-pub fn add_tools(_: &mut Command, _: &OsStr) {}
+pub fn prepare(_: &Path) -> Result<()> {
+    Ok(()) // the certificates in /etc can be read
+}
+
+pub fn add_tools(_: &mut Command, _: &OsStr, _: &Path) {}
 
 /// Says what to do if this system does not let bubblewrap work.
 pub fn check() -> Result<()> {
