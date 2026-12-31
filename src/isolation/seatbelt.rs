@@ -18,7 +18,6 @@ const READABLE: &[&str] = &[
     "/System",
     "/Library/Apple",
     "/Library/Developer",
-    "/Applications/Xcode.app",
     "/private/etc",
     "/private/var/db/xcode_select_link",
     "/private/var/select",
@@ -35,11 +34,30 @@ const READABLE: &[&str] = &[
     "/opt/homebrew/share",
     "/opt/homebrew/include",
     "/opt/homebrew/etc/ca-certificates",
+    "/opt/homebrew/etc/gitconfig",
 ];
 
 /// Toolchains in the home folder. `.cargo` itself is left out: it holds credentials.
 const READABLE_IN_HOME: &[&str] =
     &[".cargo/bin", ".rustup", ".nix-profile", ".local/state/nix/profiles"];
+
+/// Homebrew is in /usr/local on Intel, where its `var` and `etc` are the user's own too.
+const HOMEBREW_ON_INTEL: &str = r##"(deny file-read* (subpath "/usr/local/var") (subpath "/usr/local/etc"))
+(allow file-read* (subpath "/usr/local/etc/ca-certificates") (literal "/usr/local/etc/gitconfig"))
+(allow file-read* (regex #"^/usr/local/etc/openssl@[0-9.]+(/|$)"))
+(allow file-read-metadata (literal "/usr/local/etc"))
+"##;
+
+/// Where the chosen Xcode or command line tools are. An Xcode can have any name.
+fn developer_folder() -> Option<PathBuf> {
+    fs::canonicalize("/var/db/xcode_select_link").ok()
+}
+
+/// The app that a developer folder is in, as its tools use more of it.
+fn bundle(folder: PathBuf) -> PathBuf {
+    let app = folder.ancestors().find(|path| path.extension().is_some_and(|e| e == "app"));
+    app.map_or(folder.clone(), Path::to_path_buf)
+}
 
 fn quote(path: &Path) -> String {
     let text = path.to_str().expect("paths are checked to be UTF-8");
@@ -80,9 +98,20 @@ fn profile(rules: &Rules) -> String {
 (allow file-read* file-write* file-ioctl (literal "/dev/tty"))
 "##,
     );
-    let system = READABLE.iter().map(PathBuf::from);
+    let system = READABLE.iter().map(PathBuf::from).chain(developer_folder().map(bundle));
     let toolchains = READABLE_IN_HOME.iter().map(|path| rules.home.join(path));
-    let files = system.chain(toolchains).map(Access::Read).chain(rules.files.iter().cloned());
+    add_files(&mut out, system.chain(toolchains).map(Access::Read));
+    out.push_str(HOMEBREW_ON_INTEL);
+    add_files(&mut out, rules.files.iter().cloned());
+    if let Some(path) = rules.terminal {
+        writeln!(out, "(allow file-read* file-write* file-ioctl (literal {}))", quote(path))
+            .unwrap();
+    }
+    add_network(&mut out, &rules.network);
+    out
+}
+
+fn add_files(out: &mut String, files: impl Iterator<Item = Access>) {
     for access in files {
         let (rule, path) = match &access {
             Access::Read(path) => ("allow file-read* (subpath", path),
@@ -93,14 +122,13 @@ fn profile(rules: &Rules) -> String {
         };
         writeln!(out, "({rule} {}))", quote(path)).unwrap();
         if matches!(access, Access::Read(_) | Access::Write(_)) {
-            show_parents(&mut out, path);
+            show_parents(out, path);
         }
     }
-    if let Some(path) = rules.terminal {
-        writeln!(out, "(allow file-read* file-write* file-ioctl (literal {}))", quote(path))
-            .unwrap();
-    }
-    match &rules.network {
+}
+
+fn add_network(out: &mut String, network: &Network) {
+    match network {
         Network::Open { closed } => {
             out.push_str(
                 r#"(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))
@@ -126,7 +154,6 @@ fn profile(rules: &Rules) -> String {
             }
         }
     }
-    out
 }
 
 /// Resolving a path needs metadata, but not contents, of each folder above it.
@@ -136,13 +163,27 @@ fn show_parents(out: &mut String, path: &Path) {
     }
 }
 
+const CERTIFICATES: &str = "certificates.pem";
+
+/// Puts the public root certificates in a sandbox's folder, as the keychains are out of
+/// reach. They come from macOS's own list: /etc/ssl/cert.pem lacks some that it trusts.
+/// Only for before the sandbox starts, which could put a link in the file's place.
+pub fn prepare(dir: &Path) -> Result<()> {
+    let list = "/System/Library/Keychains/SystemRootCertificates.keychain";
+    let output =
+        Command::new("/usr/bin/security").args(["find-certificate", "-a", "-p", list]).output()?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return Err("could not read the root certificates of macOS".into());
+    }
+    Ok(fs::write(dir.join(CERTIFICATES), output.stdout)?)
+}
+
 /// Puts Apple's real tools ahead of the stubs in /usr/bin. The stubs share a cache
 /// outside the sandbox and print an error on each run when they cannot write it.
-pub fn add_tools(command: &mut Command, path: &OsStr) {
-    // The keychains are out of reach, so name the public root certificates.
-    command.env("SSL_CERT_FILE", "/etc/ssl/cert.pem");
-    let root = fs::canonicalize("/var/db/xcode_select_link")
-        .unwrap_or_else(|_| PathBuf::from("/Library/Developer/CommandLineTools"));
+pub fn add_tools(command: &mut Command, path: &OsStr, dir: &Path) {
+    command.env("SSL_CERT_FILE", dir.join(CERTIFICATES));
+    let root =
+        developer_folder().unwrap_or_else(|| PathBuf::from("/Library/Developer/CommandLineTools"));
     let sdk = ["SDKs/MacOSX.sdk", "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"]
         .map(|path| root.join(path))
         .into_iter()

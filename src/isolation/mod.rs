@@ -23,7 +23,7 @@ pub use guard::Guard;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 compile_error!("a system needs a module here that applies Rules");
 
-pub use system::{SHELL, add_tools, busy_ports, cache_dir, check};
+pub use system::{SHELL, add_tools, busy_ports, cache_dir, check, prepare};
 
 /// Access to files beyond the system's own. Where two are about one path, the later counts.
 #[derive(Clone)]

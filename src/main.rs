@@ -229,7 +229,7 @@ impl Sandbox {
         }
         let path = env::var_os("PATH").unwrap_or_default();
         child.env("PATH", &path);
-        isolation::add_tools(&mut child, &path);
+        isolation::add_tools(&mut child, &path, &self.dir);
         child.envs(self.workspace.env());
         let slave = terminal.map(Terminal::slave_fd);
         // SAFETY: only async-signal-safe calls between fork and exec.
@@ -367,6 +367,7 @@ fn run() -> Result<ExitStatus> {
         return Err("a path is not UTF-8".into());
     }
     fs::create_dir(dir.join("tmp"))?;
+    isolation::prepare(&dir)?;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&agent_home)?;
     // By its path, so that what the shell would find is what runs.
     options.command[0] = program.clone().into();
@@ -430,8 +431,11 @@ fn run() -> Result<ExitStatus> {
     for path in guard.finish() {
         eprintln!("fsb: removed {}, which the agent may not make", path.display());
     }
-    for domain in refused.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        eprintln!("fsb: blocked {domain} (to allow it: --allow {domain})");
+    for (domain, error) in refused.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        match error {
+            None => eprintln!("fsb: blocked {domain} (to allow it: --allow {domain})"),
+            Some(error) => eprintln!("fsb: could not reach {domain}: {error}"),
+        }
     }
     let keep = match &sandbox.workspace {
         Workspace::Here { .. } => false,
