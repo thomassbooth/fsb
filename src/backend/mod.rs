@@ -30,12 +30,10 @@ pub struct Run<'a> {
     pub proxy_port: Option<u16>,
 }
 
-/// A way to hold programs to a policy. What it makes outside the sandbox goes when it is
+/// A way to hold programs to a policy that this machine can enforce: `core::compare` has
+/// seen to that. What it makes outside the sandbox goes when it is
 /// dropped.
 pub trait SandboxBackend: Sized {
-    /// Fails if this machine cannot hold a run to the policy.
-    fn check(policy: &Policy) -> Result<()>;
-
     /// Makes what has to be there before anything runs in the sandbox.
     fn open(policy: &Policy, run: &Run) -> Result<Self>;
 

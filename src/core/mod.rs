@@ -3,10 +3,12 @@
 //! as plain functions.
 pub mod agents;
 mod build;
+mod capabilities;
 mod error;
 mod policy;
 mod protected;
 
 pub use build::build;
+pub use capabilities::{Capabilities, Support, compare};
 pub use error::Result;
 pub use policy::{Access, Facts, Git, LocalServers, Network, Options, Policy, Workspace};

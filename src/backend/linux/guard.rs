@@ -1,11 +1,10 @@
 //! Linux can keep a file as it is, but not keep one from being made. So files that must
 //! not be made are taken away as soon as they are, and once more when all has ended. The
 //! place of a repository is held instead, so that there is no moment when it is there.
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,6 +12,7 @@ use std::thread;
 
 use super::place::Place;
 use crate::core::Access;
+use crate::platform::watch;
 
 pub struct Guard {
     root: PathBuf,
@@ -48,25 +48,9 @@ impl Guard {
     }
 
     fn watch(&self) -> io::Result<()> {
-        // SAFETY: takes a plain value; the descriptor is owned from here on.
-        let mut events = unsafe {
-            let fd = libc::inotify_init1(libc::IN_CLOEXEC);
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            File::from_raw_fd(fd)
-        };
-        for folder in self.missing.iter().filter_map(|path| path.parent()) {
-            let folder = CString::new(folder.as_os_str().as_bytes())?;
-            // SAFETY: the path is a terminated string. A missing folder is not watched.
-            unsafe {
-                libc::inotify_add_watch(
-                    events.as_raw_fd(),
-                    folder.as_ptr(),
-                    libc::IN_CREATE | libc::IN_MOVED_TO,
-                );
-            }
-        }
+        // The user has been told of the folders that cannot be watched: see kept_files in
+        // detection.rs. Those are looked at when all has ended.
+        let (mut events, _) = watch(self.missing.iter().filter_map(|path| path.parent()))?;
         let (root, missing, taken) =
             (self.root.clone(), self.missing.clone(), Arc::clone(&self.taken));
         thread::spawn(move || {

@@ -115,3 +115,38 @@ fn new_repositories_in_the_project_are_named() {
     assert!(shown.contains("git repository in \"new\""), "{shown}");
     assert!(!shown.contains("\"old\"") && !shown.contains('\u{1b}'), "{shown}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn says_so_if_a_folder_cannot_be_watched() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("unwatched");
+    let folder = repo.0.join(".claude");
+    fs::create_dir(&folder).unwrap();
+    let watched = repo.sh_with(&[], "true");
+    assert!(!text(&watched).contains("less protected"), "{}", text(&watched));
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
+    let out = repo.sh_with(&[], "echo x > .claude/settings.json");
+    assert!(!folder.join("settings.json").exists(), "it is still there: {}", text(&out));
+    assert!(text(&out).contains(".claude cannot be watched"), "{}", text(&out));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn does_not_start_where_an_agent_could_make_the_first_repository() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = plain("unwritable");
+    fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o555)).unwrap();
+    let out = folder.sh_with(&[], "chmod 755 .; mkdir .git; echo STARTED");
+    fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!out.status.success() && !text(&out).contains("STARTED"), "{}", text(&out));
+    assert!(text(&out).contains("make it writable"), "{}", text(&out));
+    assert!(!folder.0.join(".git").exists());
+    // A folder that is not yours cannot be changed by an agent either.
+    let out = Command::new(env!("CARGO_BIN_EXE_fsb"))
+        .args(["--", "sh", "-c", "mkdir .git; echo STARTED"])
+        .current_dir("/usr/share")
+        .output()
+        .unwrap();
+    assert!(text(&out).contains("STARTED"), "{}", text(&out));
+}

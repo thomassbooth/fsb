@@ -15,10 +15,6 @@ pub struct Seatbelt {
 }
 
 impl SandboxBackend for Seatbelt {
-    fn check(_: &Policy) -> Result<()> {
-        Ok(()) // it is part of macOS
-    }
-
     fn open(_: &Policy, run: &Run) -> Result<Self> {
         Ok(Self { env: add_certificates(run.dir)?, proxy_port: run.proxy_port })
     }
