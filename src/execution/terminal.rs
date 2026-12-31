@@ -16,31 +16,9 @@ use std::time::Duration;
 
 static MASTER: AtomicI32 = AtomicI32::new(-1);
 
-/// The files that standard streams go to. Some programs stop if they may not look at them.
-#[cfg(target_os = "macos")]
-pub fn redirected() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    for fd in 0..3 {
-        let mut path = [0 as libc::c_char; libc::PATH_MAX as usize];
-        // SAFETY: F_GETPATH writes a terminated string of at most PATH_MAX bytes.
-        let path = unsafe {
-            if libc::isatty(fd) == 1 || libc::fcntl(fd, libc::F_GETPATH, path.as_mut_ptr()) != 0 {
-                continue;
-            }
-            CStr::from_ptr(path.as_ptr())
-        };
-        let path = PathBuf::from(OsStr::from_bytes(path.to_bytes()));
-        if path.is_absolute() && path.to_str().is_some() {
-            paths.push(path);
-        }
-    }
-    paths
-}
-
 pub struct Terminal {
     master: File,
     slave: File,
-    #[cfg_attr(target_os = "linux", expect(dead_code, reason = "only macOS needs it"))]
     pub path: PathBuf,
 }
 

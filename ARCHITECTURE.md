@@ -1,7 +1,7 @@
 # Architecture
 
-This is the design fsb is moving to. Until the [build order](#build-order) is done, the
-code differs from it; the README says what fsb does today.
+How fsb is built, and what is still to come: see the [build order](#build-order). The
+README says what fsb does today.
 
 ## What it is for
 
@@ -51,119 +51,92 @@ Only four things cross the line, so they are what to review most carefully:
 The supervisor never trusts what comes from below: not a path, a link, a file's content
 or a request.
 
+## What happens in a run
+
+| Step | Where |
+|---|---|
+| 1. Read the request | `cli/` |
+| 2. Find the facts, and what this machine can enforce | `platform/` |
+| 3. Build the policy, and check that it can be enforced | `core/` |
+| 4. Prepare: folders, proxy, whatever the backend needs | `execution/`, `backend/` |
+| 5. Lock down, then become the command | `backend/` |
+| 6. Watch: signals, exit status, later time and memory | `execution/` |
+| 7. Clean up | `execution/`, `backend/` |
+
+Steps 1 to 3 change nothing, and `--dry-run` ends after them. These rules hold for the rest:
+
+1. If any restriction fails, the command does not start.
+2. What fsb inherited, such as open files, is closed to the command: an open file works
+   whatever the rules say.
+3. The watchdog, proxy and guard run before the command does.
+4. Cleanup ends the processes before it touches files, or the agent could swap one.
+5. Cleanup works even if fsb is killed: the watchdog ends the processes.
+
 ## The shape of the code
 
 Pure code decides, and a thin layer around it acts.
 
 ```
-arguments -> Options --+
-                       +--> Policy --> Backend --> Running --> cleanup
-machine   -> Facts ----+
-             read          decide      enforce     supervise
-```
-
-```
 src/
-  main.rs            connects the parts, nothing else
-  cli.rs             arguments -> Options
-  discover.rs        the machine -> Facts; reads, never changes
+  main.rs  lib.rs    connects the parts
+  git.rs             runs git as you, outside the sandbox
+  cli/               arguments -> Options
 
-  policy/            pure: no system calls
-    mod.rs           Options, Facts and Policy, with their parts
+  core/              pure: no system calls
+    policy.rs        Options, Facts and Policy
     build.rs         Options + Facts -> Policy
     agents.rs        what each agent needs
     protected.rs     what must not be changed in a project
+    error.rs
 
-  sandbox/           enforces a Policy
-    mod.rs           the Backend trait
-    seatbelt.rs      macOS
-    bubblewrap.rs    Linux, until namespaces/ replaces it
-    namespaces/      user.rs, mounts.rs, process.rs, privileges.rs
+  platform/          the machine -> Facts; reads, never changes
+    facts.rs         the project, its repository, the command
+    macos.rs  linux.rs
 
-  run/               supervises a run
-    mod.rs           start, wait, clean up
-    login.rs         shares an agent's login between its homes
-    proxy.rs  terminal.rs  watchdog.rs
+  execution/         supervises a run, outside the sandbox
+    lifecycle.rs     start, wait, clean up
+    workspace.rs  proxy.rs  terminal.rs  watchdog.rs
+
+  backend/           holds a run to its policy
+    mod.rs           the SandboxBackend trait
+    macos/           seatbelt.rs  profile.rs
+    linux/           bubblewrap.rs  landlock.rs  guard.rs  place.rs  link.rs
+
+tests/               filesystem.rs  networking.rs  lifecycle.rs  security.rs
 ```
 
 ### Rules
 
-1. `policy/` does not import `sandbox/` or `run/`, and does not touch files, processes or
-   the network. What it needs to know is in `Facts`.
-2. `#[cfg(target_os)]` stays out of `main.rs`, `cli.rs` and `policy/`.
-3. `Backend` is the only trait, as it is the only part with several versions.
+1. `core/` does not import any other part, and does not touch files, processes or the
+   network. What it needs to know is in `Facts`.
+2. `#[cfg(target_os)]` stays in `platform/`, `backend/` and `watchdog.rs`.
+3. `SandboxBackend` is the only trait, as it is the only part with several versions.
 4. Whatever makes something removes it, in its `Drop`. The watchdog covers what must
    happen when fsb itself is killed.
 
+### What to avoid
+
+| Avoid | Why |
+|---|---|
+| One enormous `Sandbox` struct | It mixes policy, execution and what is special to a system. |
+| Code for one system in the core | Changes become dangerous, and testing hard. |
+| An abstraction for each system call | It hides what happens and gains nothing. |
+| Taking Linux and macOS for the same | They can enforce different things. |
+| Silent fallbacks | They give a false sense of protection. |
+| Many crates early | They add work, and isolate nothing. |
+
+One interface does not fit each mechanism, and none is made for it. A backend is a whole
+way to hold a run to its policy, and is free to combine what it needs: the one for Linux
+uses bubblewrap, Landlock, a guard for files and a link to the proxy together.
+
 ## The types
 
-A sketch of where they are going: names can change, but what belongs where should not.
-`src/policy/mod.rs` has them as they are now. They live in `policy/` because it is the part
-that all others depend on.
+`core/policy.rs` has `Options` (what was asked for), `Facts` (what is true) and `Policy`
+(all that a run may do; what is not in it is denied). The proxy's port is not in `Policy`:
+it is known only once the proxy has started, and `--dry-run` must not start anything.
 
-```rust
-/// What is true of this machine and project. Found by looking, without judging.
-struct Facts {
-    home: PathBuf,
-    start: PathBuf,             // where fsb was started
-    project: PathBuf,           // the repository, or `start` outside one
-    git: Option<Git>,
-    program: Program,           // what the command's name leads to
-    system: Vec<PathBuf>,       // tools and libraries on this system
-    env: BTreeMap<OsString, OsString>,
-    run_id: String,
-}
-
-struct Git {
-    dir: PathBuf,
-    common_dir: PathBuf,        // differs from `dir` in a worktree
-    hooks: Option<PathBuf>,     // core.hooksPath
-    author: Option<(String, String)>,
-}
-
-/// All that a run may do. What is not in here is denied.
-struct Policy {
-    command: Vec<OsString>,
-    start: PathBuf,
-    files: Vec<Access>,         // where two are about one path, the later counts
-    network: Network,
-    env: BTreeMap<OsString, OsString>,
-}
-
-enum Access {
-    Read(PathBuf),
-    Write(PathBuf),
-    /// Not this very file or folder; what is in a folder is not meant.
-    Keep(PathBuf),
-    /// Nor anything in it, also if it does not exist yet.
-    KeepAll(PathBuf),
-}
-
-struct Network {
-    reach: Reach,
-    local_ports: Vec<u16>,      // servers on this machine that were opened with --local
-}
-
-enum Reach {
-    Public,                     // any address that is not private
-    Listed(Vec<String>),        // only these domains
-}
-
-/// The ways across the trust line that exist only once a run has begun.
-struct Doors<'a> {
-    proxy: &'a Proxy,
-    terminal: Option<&'a Terminal>,
-}
-
-trait Backend {
-    /// Fails if the policy cannot be enforced here. Returns what is weaker than it says.
-    fn check(&self, policy: &Policy) -> Result<Vec<Weakness>>;
-    fn start(&self, policy: &Policy, doors: &Doors) -> Result<Running>;
-}
-```
-
-The proxy's port is not in `Policy`: it is known only once the proxy has started, and
-`--dry-run` must not start anything.
+`backend/mod.rs` has the trait. A backend checks a policy, opens what a run needs, gives a
+command that locks itself in, and says at the end what it had to remove.
 
 ### An example
 
@@ -207,7 +180,7 @@ would break a link or a mount, and a copy works the same way on both systems.
 3. It takes back only a plain file of a sensible size, opened without following links, and
    only the fields it knows. Nothing else in a home is ever copied.
 
-`policy/agents.rs` says which file and fields are an agent's login. Claude's are
+`core/agents.rs` says which file and fields are an agent's login. Claude's are
 `claudeAiOauth` in `.claude/.credentials.json`. An agent it has no entry for is signed in
 to once for each project.
 
@@ -247,23 +220,36 @@ skip its first-run questions.
 - **Both:** programs that ignore proxy settings have no internet. That includes git over
   SSH, and anything over UDP.
 
+### Silent fallbacks to remove
+
+These make the sandbox weaker without a word. Capabilities are to report them:
+
+- **Linux:** before version 6 of Landlock, sockets without a file can be reached.
+- **Linux:** if a folder cannot be watched, a file that may not be made is removed only
+  when the run ends. If the place of a `.git` cannot be held, it is removed once made.
+
 ## Tests
 
-- `policy/`: fast unit tests from `Facts` to `Policy`, on any system.
-- `sandbox/`: real attempts to escape, the same ones for each backend. A fake kernel would
-  prove nothing.
-- `tests/sandbox.rs`: fsb as a user runs it. It guards what works today during the rebuild.
+- `core/`: fast unit tests from `Facts` to `Policy`, on any system.
+- `tests/`: the real program as a user runs it, with real attempts to escape. The same
+  ones for each backend: a fake kernel would prove nothing.
 
 ## Build order
 
 fsb works after each step.
 
-1. Done: `Options`, `Facts`, `Policy` and `--dry-run`, with the behaviour unchanged.
-2. `Backend`, with Seatbelt and bubblewrap behind it, and `run/` taken out of `main.rs`.
-3. All traffic through the proxy, a home for each project, and shared logins.
-4. The namespace backend, chosen with an option while it is new.
-5. The same escape tests pass on both Linux backends: make it the default and remove
-   bubblewrap.
+1. Done: `Options`, `Facts`, `Policy` and `--dry-run`.
+2. Done: this layout, with Seatbelt and bubblewrap behind `SandboxBackend`.
+3. Capabilities: `platform/` finds what this machine can enforce, and `core/` compares it
+   with the policy: enforced, weaker, or fsb does not start.
+4. seccomp on Linux, to block system calls that agents do not need.
+5. All traffic through the proxy, a home for each project, and shared logins.
+6. The namespace backend, chosen with an option while it is new. When the same escape
+   tests pass on both Linux backends, it is the default and bubblewrap goes.
+7. Limits on time, memory and CPU. Linux can enforce them; macOS can only watch and stop.
+
+A library for other programs and a config file may come later. The config belongs in your
+home folder: in the project, an agent could loosen its own sandbox for the next run.
 
 ## Open questions
 

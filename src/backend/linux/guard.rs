@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use super::place::Place;
-use crate::policy::Access;
+use crate::core::Access;
 
 pub struct Guard {
     root: PathBuf,

@@ -116,12 +116,10 @@ On macOS, Codex's own sandbox has to be off, as one cannot be inside another:
 
 ## Layout
 
-This is the layout today. [ARCHITECTURE.md](ARCHITECTURE.md) has the one it is moving to.
-
-`cli` reads the arguments and `discover` looks at the machine. From those two, `policy`
-decides all that a run may do, without touching anything. `isolation` applies that and has
-a part for each system. `workspace` makes the folders of a run, `proxy` is the way to the
-internet, and `terminal` and `session` are its terminal and processes.
+`cli` reads the arguments and `platform` looks at the machine. From those two, `core`
+decides all that a run may do, without touching anything. `backend` holds the run to that,
+with a folder for each system, and `execution` starts it, waits and cleans up.
+[ARCHITECTURE.md](ARCHITECTURE.md) has the whole design.
 
 ## Tests
 

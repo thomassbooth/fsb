@@ -1,0 +1,62 @@
+//! fsb runs a command so that it can harm only the project it was started in.
+//! ARCHITECTURE.md says how the parts fit together.
+mod backend;
+mod cli;
+mod core;
+mod execution;
+mod git;
+mod platform;
+
+use std::env;
+use std::fs::File;
+use std::io::Read;
+use std::process::ExitCode;
+
+use backend::{Backend, SandboxBackend};
+use core::Result;
+use execution::RunDir;
+
+/// The whole program. It is no library for others yet: it forks, and handles the signals
+/// of its process.
+pub fn main() -> ExitCode {
+    let result = match backend::inside() {
+        Some(Err(error)) => Err(error),
+        None => run(),
+    };
+    result.unwrap_or_else(|error| {
+        eprintln!("fsb: {error}");
+        ExitCode::from(125)
+    })
+}
+
+fn run() -> Result<ExitCode> {
+    let options = cli::parse(env::args_os().skip(1))?;
+    close_inherited_files();
+    let facts = platform::discover(&options)?;
+    let (id, cache) = (random_id()?, platform::cache_dir(&facts.home));
+    let repo = facts.git.as_ref().map(|git| git.root.as_path());
+    if options.dry_run {
+        let policy = core::build(&options, &facts, &RunDir::next(&cache, repo, &id))?;
+        Backend::check(&policy)?;
+        print!("{policy}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let dir = RunDir::make(&cache, repo, &id)?;
+    let policy = core::build(&options, &facts, dir.path())?;
+    Backend::check(&policy)?;
+    execution::supervise::<Backend>(id, dir, policy)
+}
+
+fn random_id() -> Result<String> {
+    let mut random = [0u8; 4];
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(format!("{:08x}", u32::from_ne_bytes(random)))
+}
+
+/// Files our caller left open must not reach the sandbox.
+fn close_inherited_files() {
+    for fd in 3..1024 {
+        // SAFETY: a plain descriptor call.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+}

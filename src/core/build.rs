@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::{Access, Facts, LocalServers, Network, Options, Policy, Workspace, agents, protected};
-use crate::Result;
+use super::{
+    Access, Facts, LocalServers, Network, Options, Policy, Result, Workspace, agents, protected,
+};
 
 const DOMAINS: &[&str] = &[
     "github.com",

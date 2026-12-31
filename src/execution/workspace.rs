@@ -6,8 +6,8 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::Result;
-use crate::policy::{Policy, Workspace};
+use crate::core::{Policy, Result, Workspace};
+use crate::git::git;
 
 /// A run's own folder, which goes when the run ends.
 pub struct RunDir {
@@ -18,6 +18,12 @@ pub struct RunDir {
 impl RunDir {
     pub fn make(root: &Path, repo: Option<&Path>, id: &str) -> Result<Self> {
         Ok(Self { path: make_dir(root, repo, id)?, keep: false })
+    }
+
+    /// The folder that a run would get if it began now.
+    pub fn next(root: &Path, repo: Option<&Path>, id: &str) -> PathBuf {
+        let mut names = names(repo, id).map(|name| root.join(name));
+        names.find(|path| fs::symlink_metadata(path).is_err()).unwrap_or_else(|| root.join(id))
     }
 
     pub fn path(&self) -> &Path {
@@ -91,50 +97,38 @@ fn clone(repo: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git").arg("-C").arg(dir).args(args).output()?;
-    if !output.status.success() {
-        return Err(
-            format!("git {}: {}", args[0], String::from_utf8_lossy(&output.stderr).trim()).into()
-        );
-    }
-    Ok(String::from_utf8(output.stdout)?.trim_end().to_string())
-}
-
-/// Makes the sandbox's folder. A repository gets the same few names each time, as
-/// agents remember by its path that you trust a folder, and its conversations.
 fn make_dir(root: &Path, repo: Option<&Path>, id: &str) -> Result<PathBuf> {
-    let builder = || {
-        let mut builder = fs::DirBuilder::new();
-        builder.mode(0o700);
-        builder
-    };
-    builder().recursive(true).create(root)?;
-    let Some(repo) = repo else {
-        let dir = root.join(id);
-        builder().create(&dir)?;
-        return Ok(dir);
-    };
-    let name: String = repo
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(24)
-        .collect();
-    // FNV-1a, to tell apart repositories of one name.
-    let hash =
-        repo.as_os_str().as_encoded_bytes().iter().fold(0x811c_9dc5_u32, |hash, byte| {
-            (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
-        });
-    for number in 1..1000 {
-        let dir = root.join(format!("{name}-{hash:08x}-{number}"));
-        match builder().create(&dir) {
-            Ok(()) => return Ok(dir),
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700).recursive(true).create(root)?;
+    builder.recursive(false);
+    for path in names(repo, id).map(|name| root.join(name)) {
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
     }
     Err(format!("too many sandboxes in {}", root.display()).into())
+}
+
+/// The names a run's folder can have. A repository gets the same few each time, as agents
+/// remember by its path that you trust a folder, and its conversations.
+fn names(repo: Option<&Path>, id: &str) -> impl Iterator<Item = String> {
+    let stem = repo.map(|repo| {
+        let name = repo.file_name().unwrap_or_default().to_string_lossy();
+        let plain = |c: &char| c.is_ascii_alphanumeric() || *c == '-' || *c == '_';
+        let name: String = name.chars().filter(plain).take(24).collect();
+        // FNV-1a, to tell apart repositories of one name.
+        let bytes = repo.as_os_str().as_encoded_bytes().iter();
+        let hash = bytes.fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+        });
+        format!("{name}-{hash:08x}")
+    });
+    let last = if stem.is_some() { 999 } else { 1 };
+    let id = id.to_string();
+    (1..=last).map(move |number| match &stem {
+        Some(stem) => format!("{stem}-{number}"),
+        None => id.clone(),
+    })
 }
