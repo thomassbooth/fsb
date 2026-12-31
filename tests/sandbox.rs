@@ -111,7 +111,7 @@ fn environment_is_not_passed_in() {
 fn network_needs_a_listed_domain() {
     let out = Repo::new("net").sh("curl -sS -m 5 --noproxy '*' https://1.1.1.1 && echo BAD; \
          curl -sS -m 5 https://example.com && echo BAD; \
-         curl -sS -m 20 -o /dev/null -w 'listed %{http_code}\\n' https://api.github.com/zen");
+         curl -sS -m 20 -o /dev/null -w 'listed %{http_code}\\n' https://index.crates.io/config.json");
     assert!(text(&out).contains("listed ") && !text(&out).contains("BAD"), "{}", text(&out));
     assert!(!text(&out).contains("listed 000"), "{}", text(&out));
 }
