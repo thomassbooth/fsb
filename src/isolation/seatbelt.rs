@@ -34,6 +34,7 @@ const READABLE: &[&str] = &[
     "/opt/homebrew/share",
     "/opt/homebrew/include",
     "/opt/homebrew/etc/ca-certificates",
+    "/opt/homebrew/etc/gitconfig",
 ];
 
 /// Toolchains in the home folder. `.cargo` itself is left out: it holds credentials.
@@ -42,7 +43,7 @@ const READABLE_IN_HOME: &[&str] =
 
 /// Homebrew is in /usr/local on Intel, where its `var` and `etc` are the user's own too.
 const HOMEBREW_ON_INTEL: &str = r##"(deny file-read* (subpath "/usr/local/var") (subpath "/usr/local/etc"))
-(allow file-read* (subpath "/usr/local/etc/ca-certificates"))
+(allow file-read* (subpath "/usr/local/etc/ca-certificates") (literal "/usr/local/etc/gitconfig"))
 (allow file-read* (regex #"^/usr/local/etc/openssl@[0-9.]+(/|$)"))
 (allow file-read-metadata (literal "/usr/local/etc"))
 "##;

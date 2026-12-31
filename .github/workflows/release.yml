@@ -46,12 +46,14 @@ jobs:
         run: |
           set +e
           F=target/${{ matrix.target }}/debug/fsb
-          type -a curl; curl --version | head -1; curl-config --ca
-          ls -l /etc/ssl/cert.pem /usr/local/etc/ca-certificates /usr/local/etc/openssl@3
-          env | grep -iE 'cert|ssl|proxy'
+          sw_vers; type -a curl git; env | grep -iE 'cert|ssl|proxy'
+          for r in 'AAA Certificate Services' 'SSL.com TLS ECC Root CA 2022' 'SSL.com TLS RSA Root CA 2022'; do
+            echo "$r: file $(grep -c "$r" /etc/ssl/cert.pem)"
+            security find-certificate -c "$r" /System/Library/Keychains/SystemRootCertificates.keychain | grep labl
+          done
+          echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null | grep -E ' [is]:'
           curl -sS -o /dev/null -w 'outside %{http_code}\n' https://example.com
           SSL_CERT_FILE=/etc/ssl/cert.pem curl -sS -o /dev/null -w 'outside, that list %{http_code}\n' https://example.com
-          $F -- curl -v -o /dev/null https://example.com 2>&1 | grep -iE 'ca|cert|issuer|ssl' | head -20
           $F --only-listed -- curl -sS https://api.github.com/zen
           getent ahosts api.github.com; grep -i github /etc/hosts; cat /etc/resolv.conf
       - run: cargo build --locked --release --target ${{ matrix.target }}
