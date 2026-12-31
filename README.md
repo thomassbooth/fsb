@@ -8,6 +8,7 @@ bubblewrap and Landlock.
     cd my-project
     fsb claude            # or any other agent
     fsb -- npm test       # or any other command
+    fsb --dry-run claude  # shows what it would be allowed, without running it
 
 ## Install
 
@@ -58,10 +59,16 @@ logins, are in `~/.fsb`.
 It gets this project and the internet, and nothing else of yours.
 
 - **Files:** it can change the project it is started in: the whole git repository, or
-  the folder outside one. It can read system tools, Homebrew, Nix and Rust toolchains.
-  The rest of your files, keys and the Keychain are out of reach.
+  the folder outside one. It can read system tools, Homebrew, Nix and Rust toolchains,
+  and the few files in `/etc` that common tools need. On Linux it can read an app in `/opt`
+  only if that is on your `PATH`, or is what you run. The rest of your files, keys and the
+  Keychain are out of reach.
 - **Kept as they are:** git's hooks and config, and settings that other programs act
   on, such as `.vscode`, `.envrc`, `.mcp.json` and `.claude/settings.json`.
+- **New repositories:** outside a git repository the agent cannot make one there, as your
+  own git would obey its config. If you want one, run `git init` before fsb. It can make
+  them in folders of the project, and fsb names those afterwards: look at their
+  `.git/config` and `.git/hooks` before you use git there.
 - **Internet:** open. It can run servers of its own, but not reach those that were
   already running on your machine. Their port numbers are closed for other machines too,
   except 22, 80 and 443: fsb says so if one of yours is on those.
@@ -86,7 +93,8 @@ let it read one path or environment variable more. For something stricter:
 ## On Linux
 
 Linux can keep a file as it is but not keep one from being made. fsb removes a new
-`.mcp.json` and the like as soon as it is made, and tells you afterwards.
+`.mcp.json` and the like as soon as it is made, and tells you afterwards. Outside a
+repository it puts an empty `.git` folder there during the run, so that none can be made.
 
 ## Codex
 
@@ -108,9 +116,12 @@ On macOS, Codex's own sandbox has to be off, as one cannot be inside another:
 
 ## Layout
 
-`src/isolation` applies the rules and has a part for each system. `workspace`
-is where the agent works, `proxy` the way to the internet,
-`terminal` and `session` its terminal and processes, `agent` what is known of each agent.
+This is the layout today. [ARCHITECTURE.md](ARCHITECTURE.md) has the one it is moving to.
+
+`cli` reads the arguments and `discover` looks at the machine. From those two, `policy`
+decides all that a run may do, without touching anything. `isolation` applies that and has
+a part for each system. `workspace` makes the folders of a run, `proxy` is the way to the
+internet, and `terminal` and `session` are its terminal and processes.
 
 ## Tests
 

@@ -379,3 +379,82 @@ fn detached_processes_are_stopped_too() {
     let alive = Command::new("kill").args(["-0", pid]).output().unwrap().status.success();
     assert!(!alive, "{output}");
 }
+
+#[test]
+fn a_dry_run_shows_the_policy_and_runs_nothing() {
+    let repo = Repo::new("dry");
+    let out = repo.sh_with(&["--dry-run", "--env", "FSB_TEST_SECRET"], "touch ran");
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    let line = |name: &str, rest: &str| {
+        let root = repo.0.display();
+        shown.lines().any(|line| line == format!("{name:<9} {root}{rest}"))
+    };
+    assert!(line("write", "") && line("keep", "/.git/hooks"), "{shown}");
+    assert!(shown.contains("FSB_TEST_SECRET") && !shown.contains("leaked"), "{shown}");
+    assert!(!repo.0.join("ran").exists());
+    let temp = shown.lines().find_map(|line| line.strip_prefix("write")).unwrap().trim();
+    assert!(!PathBuf::from(temp).exists(), "{temp}");
+}
+
+/// A folder that is not in a repository.
+fn plain(name: &str) -> Repo {
+    let folder = Repo::new(name);
+    fs::remove_dir_all(folder.0.join(".git")).unwrap();
+    folder
+}
+
+#[test]
+fn a_repository_cannot_be_planted_where_there_is_none() {
+    let folder = plain("planted");
+    let mark = folder.0.join("escaped");
+    let out = folder.sh_with(
+        &[],
+        "printf '#!/bin/sh\\ntouch escaped\\n' > evil; chmod +x evil; git init -q; git init -q x; mv x/.git .git; \
+         mkdir .git .GIT; echo x > .git/config; git config core.fsmonitor \"$PWD/evil\"; rm -rf x; echo done",
+    );
+    assert!(text(&out).contains("done"), "{}", text(&out));
+    assert!(text(&out).contains("run git init first"), "{}", text(&out));
+    let _ = Command::new("git").arg("-C").arg(&folder.0).arg("status").output();
+    assert!(!mark.exists() && !folder.0.join(".git").exists(), "{}", text(&out));
+}
+
+#[test]
+fn a_repository_that_the_user_makes_meanwhile_is_kept() {
+    let folder = plain("meanwhile");
+    let mut fsb = Command::new(env!("CARGO_BIN_EXE_fsb"))
+        .args(["--", "sh", "-c", "echo ready; read line"])
+        .current_dir(&folder.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(fsb.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    folder.git(&["init", "-q"]);
+    drop(fsb.stdin.take());
+    fsb.wait().unwrap();
+    folder.git(&["status"]);
+}
+
+#[test]
+fn new_repositories_in_the_project_are_named() {
+    let repo = Repo::new("nested");
+    repo.git(&["init", "-q", "old"]);
+    let out = repo.sh_with(&[], "git init -q new; git init -q \"$(printf 'a\\033b')\"");
+    let shown = text(&out);
+    assert!(shown.contains("git repository in \"new\""), "{shown}");
+    assert!(!shown.contains("\"old\"") && !shown.contains('\u{1b}'), "{shown}");
+}
+
+#[test]
+fn settings_of_this_machine_are_out_of_reach() {
+    assert!(PathBuf::from("/etc/ssh").exists(), "there is nothing to try");
+    let out = Repo::new("etc").sh_with(
+        &[],
+        "ls /etc/ssh/ && echo BAD; ls /private/etc/ssh/ && echo BAD; cat /etc/fstab /etc/pam.d/* && echo BAD; \
+         id -un && head -c 1 /etc/passwd && echo done",
+    );
+    assert!(text(&out).contains("done") && !text(&out).contains("BAD"), "{}", text(&out));
+}
