@@ -9,6 +9,9 @@ pub struct Login {
     pub folder: &'static str,
     pub file: &'static str,
     pub field: &'static str,
+    /// A file for a new home that gets a login, and its text: without it the agent asks to
+    /// be set up and signed in all the same.
+    pub welcomed: (&'static str, &'static str),
 }
 
 impl Login {
@@ -220,7 +223,7 @@ impl<'a> Json<'a> {
 mod tests {
     use super::*;
 
-    const LOGIN: Login = Login { folder: "f", file: "a", field: "k" };
+    const LOGIN: Login = Login { folder: "f", file: "a", field: "k", welcomed: ("", "") };
 
     /// Each text of up to six parts: what is shared is always a part of the text that is
     /// an object, and putting it in any other text gives it back with nothing lost.

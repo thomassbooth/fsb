@@ -81,13 +81,20 @@ fn only_the_login_goes_to_another_project() {
     let out = user.run(&b, &format!("find \"$HOME\" -type f; cat {FILE}; grep -r BAD \"$HOME\""));
     let shown = text(&out);
     assert!(shown.contains(&login("one")) && !shown.contains("BAD"), "{shown}");
-    assert_eq!(shown.lines().filter(|line| line.starts_with('/')).count(), 1, "{shown}");
+    // The other is fsb's own, which says that the agent's first questions were answered.
+    let made = shown.lines().filter(|line| line.starts_with('/'));
+    assert!(made.clone().any(|path| path.ends_with("/.claude.json")), "{shown}");
+    assert_eq!(made.count(), 2, "{shown}");
     // What was in the first project's home is there the next time. If it was signed out,
     // it is signed in again.
-    assert!(user.run(&a, &format!("rm {FILE}")).status.success());
-    let out = user.run(&a, &format!("cat \"$HOME/.claude/settings.json\" {FILE}"));
+    let own = "\"$HOME/.claude.json\"";
+    assert!(user.run(&a, &format!("rm {FILE}; echo OWN > {own}")).status.success());
+    let out = user.run(&a, &format!("cat \"$HOME/.claude/settings.json\" {own} {FILE}"));
     let shown = text(&out);
-    assert!(shown.contains("BAD") && shown.contains(&login("one")), "{shown}");
+    assert!(
+        shown.contains("BAD") && shown.contains("OWN") && shown.contains(&login("one")),
+        "{shown}"
+    );
 }
 
 #[test]

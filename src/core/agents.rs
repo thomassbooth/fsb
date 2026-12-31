@@ -48,9 +48,13 @@ pub fn domains(agent: &str) -> &'static [&'static str] {
 
 /// Where an agent keeps its login. One that is not here is signed in to in each project.
 pub fn login(agent: &str) -> Option<Login> {
-    let login = |folder, file, field| Some(Login { folder, file, field });
     match agent {
-        "claude" => login(".claude", ".credentials.json", "claudeAiOauth"),
+        "claude" => Some(Login {
+            folder: ".claude",
+            file: ".credentials.json",
+            field: "claudeAiOauth",
+            welcomed: (".claude.json", "{\"hasCompletedOnboarding\":true}\n"),
+        }),
         _ => None,
     }
 }

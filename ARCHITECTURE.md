@@ -204,9 +204,11 @@ What this does not stop: a hostile agent can steal the login, or put another acc
 its place, and fsb cannot tell that from a renewal. Other projects would then send their
 work to that account.
 
+Claude also asks its first questions, and to sign in, if `.claude.json` does not say that
+they were answered. So fsb writes that in a home that has no such file, with the login.
+
 Still to test with a real login: whether Claude notices a login that was renewed by another
-run, what happens if two runs renew at once, and what it needs from `.claude.json` to
-skip its first-run questions.
+run, and what happens if two runs renew at once.
 
 ## How each system enforces it
 

@@ -172,6 +172,10 @@ impl LoginFiles {
             (Sync::Take, _, Some(there)) => {
                 let text = self.login.write(&texts.1, there);
                 home.write(&self.login.path(), text.as_bytes(), 0o600)?;
+                let (path, text) = self.login.welcomed;
+                if first && home.read(Path::new(path), u64::MAX - 1)?.is_none() {
+                    home.write(Path::new(path), text.as_bytes(), 0o600)?;
+                }
                 there
             }
             (_, Some(here), Some(there)) if here == there && last != Some(here) => here,
