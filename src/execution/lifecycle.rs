@@ -49,7 +49,7 @@ impl<B: SandboxBackend> Sandbox<B> {
             child.env("NODE_USE_ENV_PROXY", "1");
         }
         child.env(watchdog::MARKER, &self.id);
-        let slave = terminal.map(Terminal::slave_fd);
+        let slave = terminal.filter(|_| !B::TAKES_TERMINAL).map(Terminal::slave_fd);
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             child.pre_exec(move || {

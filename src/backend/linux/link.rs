@@ -1,13 +1,10 @@
 //! Leads from a sandbox without a network to fsb's proxy, over a socket that is a file.
-use std::env;
 use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
 use std::thread;
 
 use crate::core::Result;
@@ -42,11 +39,8 @@ impl Drop for Link {
     }
 }
 
-/// The end inside: listens on the proxy's port, and becomes the command.
-pub fn inside() -> Result<std::convert::Infallible> {
-    let mut args = env::args_os().skip(1);
-    let port: u16 = args.next().and_then(|p| p.to_str()?.parse().ok()).ok_or("no port")?;
-    let socket = PathBuf::from(args.next().ok_or("no socket")?);
+/// The end inside: listens on the proxy's port, in a process of its own.
+pub fn listen(port: u16, socket: PathBuf) -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     // SAFETY: there is one thread, so the child may run ordinary code.
     match unsafe { libc::fork() } {
@@ -67,10 +61,7 @@ pub fn inside() -> Result<std::convert::Infallible> {
             }
             std::process::exit(0)
         }
-        _ => {
-            drop(listener);
-            Err(Command::new(args.next().ok_or("no command")?).args(args).exec().into())
-        }
+        _ => Ok(()),
     }
 }
 

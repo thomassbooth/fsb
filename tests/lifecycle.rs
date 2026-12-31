@@ -160,13 +160,11 @@ impl Window {
         Self { app, shell, shown: String::new() }
     }
 
-    /// Opens a terminal in the sandbox, as a shell in this window would.
-    fn start(&mut self, repo: &Repo) -> Child {
+    /// Starts fsb as a shell in this window would.
+    fn start(&mut self, repo: &Repo, args: &[&str]) -> Child {
         let stream = || Stdio::from(self.shell.try_clone().unwrap());
         let mut fsb = repo.fsb();
-        // Not Debian's sh: on Linux it ends with an error of its own, as the group that had the
-        // terminal before it is outside the sandbox.
-        fsb.env("SHELL", "/bin/bash").stdin(stream()).stdout(stream()).stderr(stream());
+        fsb.args(args).env("SHELL", "/bin/sh").stdin(stream()).stdout(stream()).stderr(stream());
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             fsb.pre_exec(|| {
@@ -175,9 +173,7 @@ impl Window {
                 Ok(())
             });
         }
-        let child = fsb.spawn().unwrap();
-        self.wait_for("To leave it: exit");
-        child
+        fsb.spawn().unwrap()
     }
 
     fn resize(&self, rows: u16, columns: u16) {
@@ -244,7 +240,8 @@ fn a_terminal_works_as_usual() {
     let mut window = Window::open();
     window.resize(33, 101);
     assert!(window.is_usual());
-    let mut child = window.start(&repo);
+    let mut child = window.start(&repo, &[]);
+    window.wait_for("To leave it: exit");
     window.type_in("stty size\r");
     window.wait_for("33 101");
     assert!(!window.is_usual(), "each key must go to the sandbox, and be shown by that only");
@@ -262,21 +259,50 @@ fn a_terminal_works_as_usual() {
     assert!(window.is_usual(), "the terminal was not put back");
 }
 
+/// The window closes, or fsb is killed: nothing may go on in the sandbox.
 #[test]
-fn closing_the_window_ends_what_runs_in_it() {
-    let repo = Repo::new("closed");
-    let mut window = Window::open();
-    let mut child = window.start(&repo);
-    window.type_in("echo sta\"rted\"; sleep 60\r");
-    window.wait_for("started");
-    drop(window);
-    let start = Instant::now();
-    let mut ended = false;
-    while !ended && start.elapsed() < LIMIT {
-        std::thread::sleep(Duration::from_millis(20));
-        ended = child.try_wait().unwrap().is_some();
+fn what_runs_in_a_terminal_ends_with_it() {
+    for closes in [true, false] {
+        let repo = Repo::new(if closes { "closed" } else { "killed-window" });
+        let mut window = Window::open();
+        let mut child = window.start(&repo, &[]);
+        window.wait_for("To leave it: exit");
+        window.type_in("echo sta\"rted\"; while :; do echo >> beat; sleep 0.02; done\r");
+        window.wait_for("started");
+        if closes {
+            drop(window);
+        } else {
+            child.kill().unwrap();
+            window.wait_for_end(&mut child);
+        }
+        let (beat, start) = (repo.0.join("beat"), Instant::now());
+        let length = || fs::metadata(&beat).map_or(0, |file| file.len());
+        let mut ended = false;
+        while !ended && start.elapsed() < LIMIT {
+            let before = length();
+            std::thread::sleep(Duration::from_millis(300));
+            ended = length() == before && child.try_wait().unwrap().is_some();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(ended, "it goes on, though the window closed: {closes}");
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(ended, "fsb goes on without its window");
+}
+
+/// Without a shell in between, it is the command itself that the keys go to.
+#[test]
+fn a_command_decides_what_ctrl_c_does() {
+    let repo = Repo::new("keys");
+    let script = "trap 'echo caught; exit 7' INT; echo ready; while :; do sleep 0.05; done";
+    for options in [&[][..], &["--only-listed"]] {
+        let mut window = Window::open();
+        let args = [options, &["--", "sh", "-c", script]].concat();
+        let mut child = window.start(&repo, &args);
+        window.wait_for("ready");
+        // Ctrl-Z first: nothing outside could wake it again, so it must not stop.
+        window.type_in("\x1a\x03");
+        let status = window.wait_for_end(&mut child);
+        assert_eq!(status.code(), Some(7), "{options:?} {}", window.shown);
+        assert!(window.shown.contains("caught"), "{options:?} {}", window.shown);
+    }
 }

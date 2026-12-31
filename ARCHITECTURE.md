@@ -106,7 +106,7 @@ src/
   backend/           holds a run to its policy
     mod.rs           the SandboxBackend trait
     macos/           seatbelt.rs  profile.rs
-    linux/           bubblewrap.rs  landlock.rs  guard.rs  place.rs  link.rs
+    linux/           bubblewrap.rs  landlock.rs  guard.rs  place.rs  link.rs  inside.rs
 
 tests/               filesystem.rs  homes.rs  networking.rs  lifecycle.rs  security.rs
 ```
@@ -134,6 +134,10 @@ tests/               filesystem.rs  homes.rs  networking.rs  lifecycle.rs  secur
 One interface does not fit each mechanism, and none is made for it. A backend is a whole
 way to hold a run to its policy, and is free to combine what it needs: the one for Linux
 uses bubblewrap, Landlock, a guard for files and a link to the proxy together.
+
+On Linux bubblewrap starts first, and the command only inside it. So a part of fsb goes in
+with it (`inside.rs`): it gives the command the terminal, and then becomes the command. If
+bubblewrap had the terminal too, Ctrl-C would end the sandbox instead of reaching the command.
 
 ## The types
 

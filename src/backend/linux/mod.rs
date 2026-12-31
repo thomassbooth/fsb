@@ -1,7 +1,8 @@
 mod bubblewrap;
 mod guard;
+pub mod inside;
 mod landlock;
-pub mod link;
+mod link;
 mod place;
 
 pub use bubblewrap::Bubblewrap;
