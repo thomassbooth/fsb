@@ -14,8 +14,8 @@ use super::link::Link;
 use crate::backend::{Run, SandboxBackend};
 use crate::core::{Access, Network, Policy, Result};
 
-/// Where the sandbox has the program that leads to fsb's proxy.
-const LINK: &str = "/fsb-link";
+/// Where the sandbox has fsb itself, for its part inside.
+const INSIDE: &str = "/fsb-inside";
 
 pub struct Bubblewrap {
     guard: Guard,
@@ -24,6 +24,8 @@ pub struct Bubblewrap {
 }
 
 impl SandboxBackend for Bubblewrap {
+    const TAKES_TERMINAL: bool = true;
+
     fn open(policy: &Policy, run: &Run) -> Result<Self> {
         let link = run.proxy_port.map(|port| Link::start(run.id, port)).transpose()?;
         Ok(Self { guard: Guard::start(&policy.files)?, link, proxy_port: run.proxy_port })
@@ -33,7 +35,12 @@ impl SandboxBackend for Bubblewrap {
         &[]
     }
 
-    fn command(&self, policy: &Policy, _: Option<&Path>, command: &[OsString]) -> Result<Command> {
+    fn command(
+        &self,
+        policy: &Policy,
+        terminal: Option<&Path>,
+        command: &[OsString],
+    ) -> Result<Command> {
         let mut mounts = Mounts::default();
         for path in &policy.system {
             mounts.read(path);
@@ -55,13 +62,12 @@ impl SandboxBackend for Bubblewrap {
             "--die-with-parent",
         ]);
         sandboxed.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]).args(mounts.args);
-        let read_only = ["--remount-ro", "/"]; // or what is written elsewhere would just vanish
+        let mut inside: Vec<OsString> = Vec::new();
         match &policy.network {
             Network::Open { closed } => {
                 let ports = landlock::open_ports(closed)?;
                 // SAFETY: restrict makes only system calls.
                 unsafe { sandboxed.pre_exec(move || landlock::restrict(&ports)) };
-                sandboxed.args(read_only).arg("--");
             }
             Network::Listed { .. } => {
                 let (Some(port), Some(link)) = (self.proxy_port, &self.link) else {
@@ -70,10 +76,18 @@ impl SandboxBackend for Bubblewrap {
                 let socket = &link.socket;
                 // Without a network, a socket is the only way to the proxy.
                 sandboxed.arg("--unshare-net");
-                sandboxed.arg("--ro-bind").arg(env::current_exe()?).arg(LINK);
                 sandboxed.arg("--bind").args([socket, socket]);
-                sandboxed.args(read_only).args(["--", LINK, &port.to_string()]).arg(socket);
+                inside.extend([port.to_string().into(), socket.into()]);
             }
+        }
+        let needs_inside = terminal.is_some() || !inside.is_empty();
+        if needs_inside {
+            sandboxed.arg("--ro-bind").arg(env::current_exe()?).arg(INSIDE);
+        }
+        // Or what is written elsewhere would just vanish.
+        sandboxed.args(["--remount-ro", "/", "--"]);
+        if needs_inside {
+            sandboxed.arg(INSIDE).args(inside).arg("--");
         }
         sandboxed.args(command);
         Ok(sandboxed)

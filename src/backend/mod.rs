@@ -34,6 +34,10 @@ pub struct Run<'a> {
 /// seen to that. What it makes outside the sandbox goes when it is
 /// dropped.
 pub trait SandboxBackend: Sized {
+    /// Whether the command takes the terminal once it is inside, as what starts first is
+    /// another program. Else it is given the terminal as it starts.
+    const TAKES_TERMINAL: bool = false;
+
     /// Makes what has to be there before anything runs in the sandbox.
     fn open(policy: &Policy, run: &Run) -> Result<Self>;
 
@@ -57,8 +61,8 @@ pub trait SandboxBackend: Sized {
 /// returns only if it failed.
 pub fn inside() -> Option<Result<Infallible>> {
     #[cfg(target_os = "linux")]
-    if std::env::args_os().next().is_some_and(|name| Path::new(&name).ends_with("fsb-link")) {
-        return Some(linux::link::inside());
+    if std::env::args_os().next().is_some_and(|name| Path::new(&name).ends_with("fsb-inside")) {
+        return Some(linux::inside::inside());
     }
     None
 }
