@@ -35,7 +35,7 @@ impl SandboxBackend for Seatbelt {
         Ok(sandboxed)
     }
 
-    fn finish(&mut self) -> Vec<PathBuf> {
+    fn finish(&mut self) -> Vec<String> {
         Vec::new() // what may not be made cannot be made
     }
 }

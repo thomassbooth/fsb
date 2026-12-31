@@ -150,3 +150,20 @@ fn does_not_start_where_an_agent_could_make_the_first_repository() {
         .unwrap();
     assert!(text(&out).contains("STARTED"), "{}", text(&out));
 }
+
+#[test]
+fn what_may_not_be_made_goes_even_if_the_agent_locks_it() {
+    let repo = Repo::new("locked");
+    fs::create_dir_all(repo.0.join(".claude")).unwrap();
+    let out = repo.sh_with(
+        &[],
+        "chmod 300 .claude; echo x > .claude/settings.json; chmod 0 .claude; \
+         mkdir -p .vscode/a; echo x > .vscode/tasks.json; echo x > .vscode/a/b; chmod 0 .vscode/a .vscode; \
+         mkdir .idea .idea/a; chmod 500 .idea; echo x > .envrc; chmod 0 .envrc; echo done",
+    );
+    assert!(text(&out).contains("done"), "{}", text(&out));
+    let _ = Command::new("chmod").args(["-R", "u+rwx"]).arg(&repo.0).status();
+    for made in [".claude/settings.json", ".vscode", ".idea", ".envrc"] {
+        assert!(fs::symlink_metadata(repo.0.join(made)).is_err(), "{made}: {}", text(&out));
+    }
+}

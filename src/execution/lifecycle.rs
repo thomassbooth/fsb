@@ -170,8 +170,8 @@ pub fn supervise<B: SandboxBackend>(id: String, dir: RunDir, policy: Policy) -> 
     let mut sandbox = Sandbox { id, backend, dir, policy, proxy_port, watchdog };
 
     let status = sandbox.run();
-    for path in sandbox.backend.finish() {
-        eprintln!("fsb: removed {}, which the agent may not make", path.display());
+    for note in sandbox.backend.finish() {
+        eprintln!("fsb: {note}");
     }
     for (domain, error) in refused.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         match error {

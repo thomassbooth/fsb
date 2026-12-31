@@ -79,7 +79,7 @@ impl SandboxBackend for Bubblewrap {
         Ok(sandboxed)
     }
 
-    fn finish(&mut self) -> Vec<PathBuf> {
+    fn finish(&mut self) -> Vec<String> {
         self.guard.finish()
     }
 }
