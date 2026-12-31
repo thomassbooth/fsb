@@ -1,11 +1,11 @@
-//! Looks at this machine and project. It reads, and changes nothing.
+//! Finds the facts that a policy is built from.
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::policy::{Facts, Git, LocalServers, Options, agents};
-use crate::workspace::git;
-use crate::{Result, isolation};
+use super::system;
+use crate::core::{Facts, Git, LocalServers, Options, Result, agents};
+use crate::git::git;
 
 pub fn discover(options: &Options) -> Result<Facts> {
     let home = fs::canonicalize(env::var_os("HOME").ok_or("HOME is not set")?)?;
@@ -32,21 +32,21 @@ pub fn discover(options: &Options) -> Result<Facts> {
     let busy_ports = if options.only_listed || options.local_servers == LocalServers::All {
         Vec::new() // no rule is about them
     } else {
-        isolation::busy_ports()?
+        system::busy_ports()?
     };
     let path = env::var_os("PATH").unwrap_or_default();
-    let system = isolation::system(&home, &path, &program);
+    let tools = system::system(&home, &path, &program);
     Ok(Facts {
         git: repository(&start)?,
         start,
         program,
         installed,
-        system,
+        system: tools,
         reads,
         rustup: Some(home.join(".rustup")).filter(|path| path.is_dir()),
-        shell: isolation::SHELL,
+        shell: system::SHELL,
         env: env::vars_os().collect(),
-        tool_env: isolation::tool_env(&path),
+        tool_env: system::tool_env(&path),
         busy_ports,
         home,
     })

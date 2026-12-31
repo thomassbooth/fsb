@@ -1,16 +1,8 @@
-//! What a run may do, decided from what was asked for and what is true of this machine.
-//! Nothing in here touches files, processes or the network, so all of it can be tested
-//! as plain functions.
+//! What was asked for, what is true, and what a run may do.
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
-
-pub mod agents;
-mod build;
-mod protected;
-
-pub use build::build;
 
 /// What the user asked for.
 #[derive(Clone, Debug, Default, PartialEq)]

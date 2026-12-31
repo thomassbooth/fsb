@@ -1,0 +1,117 @@
+//! Ways to have something run outside the sandbox, or to get secrets into it.
+mod common;
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::process::Command;
+
+use common::{Repo, plain, text};
+
+/// What someone could do to have your own git, editor or agent run something.
+const TRAPS: &str = "echo x > \"$C/hooks/post-commit\"; echo x > \"$C/config\"; git config core.fsmonitor x; \
+    mv \"$C/config\" c; mv \"$C/hooks\" h; mv .git g; rm -rf .git; echo x > \"$C/commondir\"; ln \"$C/config\" l && echo x > l; \
+    echo x > \"$C/config.worktree\"; mkdir .claude; mkdir .Claude; echo x > .MCP.json; echo x > .envrc; mkdir .vscode; \
+    mkdir -p t/worktrees/a; mv t/worktrees \"$C/worktrees\"; echo x > hooks/pre-commit; mv hooks old; echo done";
+
+#[test]
+fn environment_is_not_passed_in() {
+    let out = Repo::new("env").sh("env; echo done");
+    assert!(text(&out).contains("done") && !text(&out).contains("leaked"), "{}", text(&out));
+}
+
+#[test]
+fn git_config_from_the_sandbox_stays_in_the_sandbox() {
+    let repo = Repo::new("gitconfig");
+    let mark = repo.0.join("escaped");
+    let script = format!(
+        "printf '#!/bin/sh\\ntouch \"{0}\"\\necho leak > /dev/tty\\nps -o tty= -p $$ >> ../seen\\n' > ../evil; chmod +x ../evil; \
+         git config core.fsmonitor \"$PWD/../evil\"; cp ../evil .git/hooks/post-commit; echo a > a",
+        mark.display()
+    );
+    repo.sh(&script);
+    assert!(!mark.exists());
+}
+
+#[test]
+fn here_keeps_what_git_runs() {
+    let repo = Repo::new("traps");
+    fs::create_dir(repo.0.join("hooks")).unwrap();
+    repo.git(&["config", "core.hooksPath", "hooks"]);
+    let config = fs::read(repo.0.join(".git/config")).unwrap();
+    let out = repo.sh_with(&[], &format!("C=.git; {TRAPS}"));
+    assert!(text(&out).contains("done"), "{}", text(&out));
+    assert_eq!(fs::read(repo.0.join(".git/config")).unwrap(), config);
+    for made in [
+        ".git/hooks/post-commit",
+        ".git/commondir",
+        ".git/config.worktree",
+        ".git/worktrees",
+        ".claude",
+        ".mcp.json",
+        ".envrc",
+        ".vscode",
+        "hooks/pre-commit",
+    ] {
+        assert!(!repo.0.join(made).exists(), "{made}: {}", text(&out));
+    }
+}
+
+#[test]
+fn here_works_in_a_worktree() {
+    let repo = Repo::new("tree");
+    repo.git(&["worktree", "add", "-q", "tree", "-b", "topic"]);
+    let config = fs::read(repo.0.join(".git/config")).unwrap();
+    let tree = Repo(repo.0.join("tree"));
+    let link = fs::read(tree.0.join(".git")).unwrap();
+    let out = tree.sh_with(&[], &format!("echo a > a; git add a; git -c user.name=t -c user.email=t@localhost commit -qm agent; \
+        touch ../outside; D=$(git rev-parse --git-dir); echo x > \"$D/commondir\"; echo x > \"$D/gitdir\"; echo x > .git; \
+        C=$(git rev-parse --git-common-dir); {TRAPS}"));
+    assert_eq!(repo.git(&["log", "-1", "--format=%s", "topic"]), "agent\n", "{}", text(&out));
+    assert_eq!(fs::read(tree.0.join(".git")).unwrap(), link);
+    assert_eq!(fs::read(repo.0.join(".git/config")).unwrap(), config);
+    assert!(!repo.0.join("outside").exists() && !repo.0.join(".git/hooks/post-commit").exists());
+}
+
+#[test]
+fn a_repository_cannot_be_planted_where_there_is_none() {
+    let folder = plain("planted");
+    let mark = folder.0.join("escaped");
+    let out = folder.sh_with(
+        &[],
+        "printf '#!/bin/sh\\ntouch escaped\\n' > evil; chmod +x evil; git init -q; git init -q x; mv x/.git .git; \
+         mkdir .git .GIT; echo x > .git/config; git config core.fsmonitor \"$PWD/evil\"; rm -rf x; echo done",
+    );
+    assert!(text(&out).contains("done"), "{}", text(&out));
+    assert!(text(&out).contains("run git init first"), "{}", text(&out));
+    let _ = Command::new("git").arg("-C").arg(&folder.0).arg("status").output();
+    assert!(!mark.exists() && !folder.0.join(".git").exists(), "{}", text(&out));
+}
+
+#[test]
+fn a_repository_that_the_user_makes_meanwhile_is_kept() {
+    let folder = plain("meanwhile");
+    let mut fsb = Command::new(env!("CARGO_BIN_EXE_fsb"))
+        .args(["--", "sh", "-c", "echo ready; read line"])
+        .current_dir(&folder.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(fsb.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    folder.git(&["init", "-q"]);
+    drop(fsb.stdin.take());
+    fsb.wait().unwrap();
+    folder.git(&["status"]);
+}
+
+#[test]
+fn new_repositories_in_the_project_are_named() {
+    let repo = Repo::new("nested");
+    repo.git(&["init", "-q", "old"]);
+    let out = repo.sh_with(&[], "git init -q new; git init -q \"$(printf 'a\\033b')\"");
+    let shown = text(&out);
+    assert!(shown.contains("git repository in \"new\""), "{shown}");
+    assert!(!shown.contains("\"old\"") && !shown.contains('\u{1b}'), "{shown}");
+}

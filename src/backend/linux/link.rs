@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 
-use crate::Result;
+use crate::core::Result;
 
 /// The end outside.
 pub struct Link {

@@ -1,8 +1,7 @@
 //! The command line.
 use std::ffi::OsString;
 
-use crate::Result;
-use crate::policy::{LocalServers, Options, agents};
+use crate::core::{LocalServers, Options, Result, agents};
 
 const USAGE: &str = "\
 usage: fsb [OPTIONS] [--] COMMAND [ARGS...]

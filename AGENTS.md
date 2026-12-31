@@ -4,8 +4,8 @@ fsb runs coding agents, or any other command, so that hostile code in them can h
 the project they were started in. It is one Rust program for macOS and Linux.
 
 - [README.md](README.md): what fsb does today.
-- [ARCHITECTURE.md](ARCHITECTURE.md): the design it is moving to. Read it before you change
-  how the code is laid out, and follow its build order.
+- [ARCHITECTURE.md](ARCHITECTURE.md): the design, and what is still to be built. Read it before
+  you change how the code is laid out, and follow its build order.
 
 If a change departs from ARCHITECTURE.md, change that file in the same pull request and say
 why. Ask before you settle one of its open questions.
@@ -30,11 +30,12 @@ fsb and outside an agent's own sandbox.
 Do these without being asked, and say in your report what each one found. If you do not
 have a skill, do what its line says by hand.
 
-- **You wrote or changed tests, or code in `policy/`, `cli` or `proxy`:** use the skill
+- **You wrote or changed tests, or code in `core/`, `cli/` or `proxy`:** use the skill
   `property-test`, then `prune-tests`. State the rule that must always hold, try every
   small input against it, plant bugs to see them caught, then drop the examples that are
   now covered.
-- **You changed something where order matters**, such as `session`, `guard`, `place`, `link`,
+- **You changed something where order matters**, such as `lifecycle`, `watchdog`, `guard`,
+  `place`, `link`,
   starting, stopping, cleanup or shared logins: use `model-check`. Try every order of
   events, with a crash at each step.
 
@@ -53,8 +54,7 @@ have a skill, do what its line says by hand.
 
 **Code**
 
-- New code follows the four rules in ARCHITECTURE.md: decisions are pure, code for one system
-  stays at the edges, `Backend` is the only trait, and what makes something removes it.
+- New code follows the rules in ARCHITECTURE.md, and its list of what to avoid.
 - `libc` is the only dependency. Ask before you add another.
 - Each `unsafe` block has a `// SAFETY:` comment that says why it is sound.
 - Between `fork` and `exec`, call only async-signal-safe functions, unless the process has
