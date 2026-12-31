@@ -6,6 +6,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, ExitCode, ExitStatus, Output, Stdio};
 
+use super::home::{self, SharedLogin};
 use super::proxy;
 use super::terminal::Terminal;
 use super::watchdog::{self, Watchdog};
@@ -152,6 +153,13 @@ pub fn supervise<B: SandboxBackend>(id: String, dir: RunDir, policy: Policy) -> 
     let watchdog = Watchdog::start(&id)?;
     watchdog::forward_signals();
     workspace::prepare(&policy)?;
+    let login = match &policy.agent {
+        Some(files) => {
+            home::set_up(&policy.home, files)?;
+            SharedLogin::start(&policy.home, files)?
+        }
+        None => None,
+    };
     let repositories = match &policy.workspace {
         Workspace::Live { root } => workspace::repositories(root),
         _ => Default::default(),
@@ -170,6 +178,9 @@ pub fn supervise<B: SandboxBackend>(id: String, dir: RunDir, policy: Policy) -> 
     let mut sandbox = Sandbox { id, backend, dir, policy, proxy_port, watchdog };
 
     let status = sandbox.run();
+    if let Some(note) = login.and_then(SharedLogin::finish) {
+        eprintln!("fsb: {note}");
+    }
     for note in sandbox.backend.finish() {
         eprintln!("fsb: {note}");
     }

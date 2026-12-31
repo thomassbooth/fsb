@@ -52,8 +52,8 @@ On Linux, steps 1 and 3 are needed too.
 ### Update or remove
 
 To update, install it again. To remove it, delete `/usr/local/bin/fsb`, or run
-`cargo uninstall fsb` if you installed it with Rust. The agents' home folders, with their
-logins, are in `~/.fsb`.
+`cargo uninstall fsb` if you installed it with Rust. The agents' home folders and logins, and
+your setup for them, are in `~/.fsb`.
 
 ## What an agent can reach
 
@@ -74,9 +74,25 @@ It gets this project and the internet, and nothing else of yours.
   already running on your machine. Their port numbers are closed for other machines too,
   except 22, 80 and 443: fsb says so if one of yours is on those.
 - **Environment:** only basics such as `PATH` and `TERM` are passed in.
-- **Home:** each agent has one of its own in `~/.fsb/homes`, so you log in once.
-  One that fsb does not know gets its own with `--agent NAME`.
+- **Home:** each agent has one of its own in each project, so a bad skill in one does not
+  run in another. The worktrees of a repository share theirs. You sign in to Claude once,
+  as its login is shared, and to other agents once for each project. An agent that fsb
+  does not know gets a home with `--agent NAME`.
 - **Afterwards:** whatever it left running is stopped.
+
+### Your own settings and skills
+
+A new home is empty. What you want in all of them goes in `~/.fsb/setup/<agent>`, laid out
+like a home folder. Agents cannot reach that. For Claude:
+
+    mkdir -p ~/.fsb/setup/claude/.claude
+    cp -RL ~/.claude/settings.json ~/.claude/skills ~/.fsb/setup/claude/.claude/
+
+fsb copies it into the home at each run, over what is there, and removes from the home what
+you have removed from the setup. Copy only what you trust and every project may read. Do
+not copy all of `~/.claude`: your conversations from all projects are in it.
+
+### Allow more, or less
 
 For a model on your own machine, open its port, such as Ollama's:
 
@@ -108,6 +124,8 @@ On macOS, Codex's own sandbox has to be off, as one cannot be inside another:
   use a VM for code you believe is malicious.
 - An agent that is tricked can send out what it can read: the project, with any secrets
   in it, and the login in its own home folder. It can also delete the project's files.
+- It can put another account's login in the place of yours, and fsb cannot tell that from
+  a renewed one. Your other projects would then send their work to that account.
 - It can reach other devices on your network, and servers you start after it. On Linux,
   only TCP servers that were there before are closed to it, not UDP ones.
 - There are no memory or CPU limits.

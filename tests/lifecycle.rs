@@ -73,8 +73,9 @@ fn an_agents_home_lasts() {
             .unwrap();
         assert!(out.status.success(), "{}", text(&out));
     }
-    let kept =
-        |name: &str| fs::read_to_string(home.0.join(".fsb/homes/claude").join(name)).unwrap();
+    let mut projects = fs::read_dir(home.0.join(".fsb/projects")).unwrap();
+    let own = projects.next().unwrap().unwrap().path().join("homes/claude");
+    let kept = |name: &str| fs::read_to_string(own.join(name)).unwrap();
     assert_eq!(kept("runs").lines().count(), 2);
     let dirs = kept("dirs");
     let dirs: Vec<_> = dirs.lines().collect();

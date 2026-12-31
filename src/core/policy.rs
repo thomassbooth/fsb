@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use super::Login;
+
 /// What the user asked for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
@@ -69,6 +71,8 @@ pub struct Policy {
     pub workspace: Workspace,
     /// The agent's home folder, not yours.
     pub home: PathBuf,
+    /// What fsb puts in that home. None if it goes with the run.
+    pub agent: Option<AgentFiles>,
     pub temp: PathBuf,
     /// The system's tools and libraries, which can be read where they exist.
     pub system: Vec<PathBuf>,
@@ -80,6 +84,19 @@ pub struct Policy {
     pub notes: Vec<String>,
 }
 
+/// Folders that fill an agent's home. They are out of the agent's own reach.
+#[derive(Debug, PartialEq)]
+pub struct AgentFiles {
+    /// What the user wants in each home of the agent.
+    pub setup: PathBuf,
+    /// What fsb remembers of this home.
+    pub state: PathBuf,
+    /// Has the login that all homes of the agent share.
+    pub shared: PathBuf,
+    /// None if fsb does not know where the agent keeps it.
+    pub login: Option<Login>,
+}
+
 #[cfg(test)]
 impl Policy {
     /// One that is about no project, for tests of a network or files.
@@ -89,6 +106,7 @@ impl Policy {
             start: "/app".into(),
             workspace: Workspace::Live { root: "/app".into() },
             home: "/home".into(),
+            agent: None,
             temp: "/tmp".into(),
             system: Vec::new(),
             files,
@@ -156,6 +174,13 @@ impl fmt::Display for Policy {
         line("command", &command.join(" "))?;
         line("start", &self.start.display())?;
         line("home", &self.home.display())?;
+        if let Some(agent) = &self.agent {
+            line("setup", &format_args!("{}, copied to the home", agent.setup.display()))?;
+            if agent.login.is_some() {
+                let shared = agent.shared.display();
+                line("login", &format_args!("{shared}, shared with the agent's other projects"))?;
+            }
+        }
         for path in &self.system {
             line("system", &path.display())?;
         }

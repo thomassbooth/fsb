@@ -87,6 +87,7 @@ src/
     build.rs         Options + Facts -> Policy
     capabilities.rs  Policy + Capabilities -> what falls short
     agents.rs        what each agent needs
+    login.rs         which login is the newer one, and all that is taken from its file
     protected.rs     what must not be changed in a project
     error.rs
 
@@ -96,6 +97,8 @@ src/
 
   execution/         supervises a run, outside the sandbox
     lifecycle.rs     start, wait, clean up
+    home.rs          fills an agent's home, and shares its login
+    folder.rs        files in a folder that an agent can write to
     workspace.rs  proxy.rs  terminal.rs  watchdog.rs
 
   backend/           holds a run to its policy
@@ -103,7 +106,7 @@ src/
     macos/           seatbelt.rs  profile.rs
     linux/           bubblewrap.rs  landlock.rs  guard.rs  place.rs  link.rs
 
-tests/               filesystem.rs  networking.rs  lifecycle.rs  security.rs
+tests/               filesystem.rs  homes.rs  networking.rs  lifecycle.rs  security.rs
 ```
 
 ### Rules
@@ -171,13 +174,25 @@ another. Only the login, the token that an agent saves when you sign in, is shar
 ```
 ~/.fsb/logins/claude/                          the shared login, out of the agent's reach
 ~/.fsb/projects/<project>/homes/claude/        its home, with a copy of the login
+~/.fsb/projects/<project>/state/claude/        what fsb remembers of that home
+~/.fsb/setup/claude/                           what the user wants in each home
 ```
+
+The agent can reach only the home. A project is a repository with all of its worktrees, as
+they share a git folder and can affect each other anyway, or else the folder.
+
+`execution/home.rs` copies the setup in at each run, and remembers what it copied, so that
+what the user takes out of the setup goes from the homes too. An agent could have left a
+link in its home that leads to the user's files, so all of this goes through
+`execution/folder.rs`, which never follows one.
 
 The supervisor copies it. Agents can save a file by putting a new one in its place, which
 would break a link or a mount, and a copy works the same way on both systems.
 
 1. Before a run, it puts the shared login in the project's home.
 2. When the agent renews its login, it copies that back, and to other runs of that agent.
+   It looks once a second. To tell who has the newer one, it remembers the login that the
+   two had when they were last the same: `sync` in `core/login.rs` decides.
 3. It takes back only a plain file of a sensible size, opened without following links, and
    only the fields it knows. Nothing else in a home is ever copied.
 
@@ -189,7 +204,7 @@ What this does not stop: a hostile agent can steal the login, or put another acc
 its place, and fsb cannot tell that from a renewal. Other projects would then send their
 work to that account.
 
-To test before building it: whether Claude notices a login that was renewed by another
+Still to test with a real login: whether Claude notices a login that was renewed by another
 run, what happens if two runs renew at once, and what it needs from `.claude.json` to
 skip its first-run questions.
 
@@ -254,7 +269,7 @@ fsb works after each step.
 2. Done: this layout, with Seatbelt and bubblewrap behind `SandboxBackend`.
 3. Done: capabilities. fsb says where it protects less, or does not start.
 4. seccomp on Linux, to block system calls that agents do not need.
-5. All traffic through the proxy, a home for each project, and shared logins.
+5. A home for each project and shared logins: done. All traffic through the proxy.
 6. The namespace backend, chosen with an option while it is new. When the same escape
    tests pass on both Linux backends, it is the default and bubblewrap goes.
 7. Limits on time, memory and CPU. Linux can enforce them; macOS can only watch and stop.

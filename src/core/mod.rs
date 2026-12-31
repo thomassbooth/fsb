@@ -5,10 +5,14 @@ pub mod agents;
 mod build;
 mod capabilities;
 mod error;
+mod login;
 mod policy;
 mod protected;
 
-pub use build::build;
+pub use build::{build, project_name};
 pub use capabilities::{Capabilities, Support, compare};
 pub use error::Result;
-pub use policy::{Access, Facts, Git, LocalServers, Network, Options, Policy, Workspace};
+pub use login::{Login, Sync, sync};
+pub use policy::{
+    Access, AgentFiles, Facts, Git, LocalServers, Network, Options, Policy, Workspace,
+};

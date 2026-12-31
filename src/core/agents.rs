@@ -2,7 +2,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use super::Options;
+use super::{Login, Options};
 
 /// An agent's name, its programs if they have other names, and its services.
 type Entry = (&'static str, &'static [&'static str], &'static [&'static str]);
@@ -44,6 +44,15 @@ fn of_program(program: &OsStr) -> Option<&'static str> {
 
 pub fn domains(agent: &str) -> &'static [&'static str] {
     AGENTS.iter().find(|(name, ..)| *name == agent).map_or(&[], |(.., domains)| domains)
+}
+
+/// Where an agent keeps its login. One that is not here is signed in to in each project.
+pub fn login(agent: &str) -> Option<Login> {
+    let login = |folder, file, field| Some(Login { folder, file, field });
+    match agent {
+        "claude" => login(".claude", ".credentials.json", "claudeAiOauth"),
+        _ => None,
+    }
 }
 
 /// Agent names become folder names and arguments.

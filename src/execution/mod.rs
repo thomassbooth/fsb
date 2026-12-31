@@ -1,4 +1,6 @@
 //! Supervises a run, from outside the sandbox.
+mod folder;
+mod home;
 mod lifecycle;
 mod proxy;
 mod terminal;
