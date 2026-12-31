@@ -25,6 +25,12 @@ pub fn settings(root: &Path) -> Vec<Access> {
     [folder].into_iter().chain(settings).collect()
 }
 
+/// Keeps a repository from being made where there is none: its config could name a
+/// program that your own git would run.
+pub fn no_git(root: &Path) -> Access {
+    Access::KeepAll(root.join(".git"))
+}
+
 /// Lets the agent commit, but not change what git runs or where it looks for that:
 /// your own git reads it too, outside the sandbox.
 pub fn git(root: &Path, git: &Git) -> Vec<Access> {

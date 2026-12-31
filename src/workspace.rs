@@ -1,4 +1,5 @@
 //! Makes the folders of a run, and the clone if the agent works in one.
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -48,6 +49,29 @@ pub fn prepare(policy: &Policy) -> Result<()> {
         Workspace::Empty { root } => Ok(fs::create_dir(root)?),
         Workspace::Clone { repo, root, .. } => clone(repo, root),
     }
+}
+
+/// The git repositories in folders of a project, without its own. It looks only a few
+/// folders down, where project generators make them, so that it takes no time.
+pub fn repositories(root: &Path) -> BTreeSet<PathBuf> {
+    const DEPTH: usize = 3;
+    let mut found = BTreeSet::new();
+    let mut folders = vec![root.to_path_buf()];
+    for _ in 0..=DEPTH {
+        let entries = folders.iter().filter_map(|folder| fs::read_dir(folder).ok()).flatten();
+        let mut next = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.eq_ignore_ascii_case(".git") {
+                found.extend(entry.path().parent().map(Path::to_path_buf));
+            } else if name != "node_modules" && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                next.push(entry.path());
+            }
+        }
+        folders = next;
+    }
+    found.remove(root);
+    found
 }
 
 fn clone(repo: &Path, root: &Path) -> Result<()> {

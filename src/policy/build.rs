@@ -40,8 +40,9 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
     // A clone is in the run's own folder, and nothing outside reads it.
     if let Workspace::Live { root } = &workspace {
         files.push(Access::Write(root.clone()));
-        if let Some(git) = &facts.git {
-            files.extend(protected::git(root, git));
+        match &facts.git {
+            Some(git) => files.extend(protected::git(root, git)),
+            None => files.push(protected::no_git(root)),
         }
         files.extend(protected::settings(root));
     }
@@ -49,7 +50,13 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
     let mut command = options.command.clone();
     // By its path, so that what the shell would find is what runs.
     command[0] = facts.program.clone().into();
-    let (network, notes) = network(options, facts, agent);
+    let (network, mut notes) = network(options, facts, agent);
+    if facts.git.is_none() && !options.clone {
+        notes.push(
+            "this is not a git repository. If you want one, run git init first: the agent cannot"
+                .into(),
+        );
+    }
     let env = env(options, facts, &home, &temp, &workspace);
     let system = facts.system.clone();
     Ok(Policy { command, start, workspace, home, temp, system, files, network, env, notes })
@@ -277,6 +284,7 @@ mod tests {
                         is(&format!("{root}/{path}"), true);
                     }
                     for path in [
+                        ".git",
                         ".claude",
                         ".claude/settings.json",
                         ".claude/settings.local.json",
@@ -291,10 +299,10 @@ mod tests {
                     ] {
                         is(&format!("{root}/{path}"), false);
                     }
+                    if git.is_none() {
+                        is(&format!("{root}/.git/config"), false);
+                    }
                     if let Some((dir, common)) = git {
-                        // Outside a repository the agent can still make one, whose config your git
-                        // would then obey.
-                        is(&format!("{root}/.git"), false);
                         is(&format!("{dir}/index"), true);
                         is(&format!("{common}/objects/ab/c"), true);
                         for folder in [dir, common] {

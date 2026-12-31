@@ -1,5 +1,6 @@
 //! Linux can keep a file as it is, but not keep one from being made. So files that must
-//! not be made are taken away as soon as they are, and once more when all has ended.
+//! not be made are taken away as soon as they are, and once more when all has ended. The
+//! place of a repository is held instead, so that there is no moment when it is there.
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
@@ -10,24 +11,38 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use super::place::Place;
 use crate::policy::Access;
 
 pub struct Guard {
     root: PathBuf,
     missing: Vec<PathBuf>,
     taken: Arc<Mutex<Vec<PathBuf>>>,
+    _places: Vec<Place>,
 }
 
 impl Guard {
     pub fn start(files: &[Access]) -> io::Result<Self> {
+        let mut places = Vec::new();
+        for access in files {
+            if let Access::KeepAll(path) = access
+                && path.ends_with(".git")
+            {
+                places.extend(Place::hold(path)?);
+            }
+        }
         let missing = files.iter().filter_map(|access| match access {
             Access::Keep(path) | Access::KeepAll(path) => {
                 fs::symlink_metadata(path).is_err().then(|| path.clone())
             }
             _ => None,
         });
-        let guard =
-            Self { root: PathBuf::from("/"), missing: missing.collect(), taken: Arc::default() };
+        let guard = Self {
+            root: PathBuf::from("/"),
+            missing: missing.collect(),
+            taken: Arc::default(),
+            _places: places,
+        };
         guard.watch()?;
         Ok(guard)
     }

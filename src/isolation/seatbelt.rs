@@ -19,7 +19,6 @@ const READABLE: &[&str] = &[
     "/System",
     "/Library/Apple",
     "/Library/Developer",
-    "/private/etc",
     "/private/var/db/xcode_select_link",
     "/private/var/select",
     "/nix/store",
@@ -36,6 +35,38 @@ const READABLE: &[&str] = &[
     "/opt/homebrew/include",
     "/opt/homebrew/etc/ca-certificates",
     "/opt/homebrew/etc/gitconfig",
+];
+
+/// What common tools read in /etc. The rest tells how this machine is set up. Files that
+/// may be missing are here too: git, for one, stops if it may not look for its settings.
+const READABLE_IN_ETC: &[&str] = &[
+    "bash.bashrc",
+    "bashrc",
+    "bashrc_Apple_Terminal",
+    "gitconfig",
+    "group",
+    "hosts",
+    "localtime",
+    "man.conf",
+    "manpaths",
+    "manpaths.d",
+    "passwd",
+    "paths",
+    "paths.d",
+    "profile",
+    "profile.d",
+    "protocols",
+    "resolv.conf",
+    "services",
+    "shells",
+    "ssl",
+    "static", // where nix-darwin's settings are
+    "terminfo",
+    "zprofile",
+    "zsh",
+    "zshenv",
+    "zshrc",
+    "zshrc_Apple_Terminal",
 ];
 
 /// Toolchains in the home folder. `.cargo` itself is left out: it holds credentials.
@@ -72,9 +103,10 @@ pub fn cache_dir(home: &Path) -> PathBuf {
 pub const SHELL: &str = "/bin/zsh";
 
 /// The system's tools and libraries, and toolchains.
-pub fn system(home: &Path) -> Vec<PathBuf> {
+pub fn system(home: &Path, _: &OsStr, _: &Path) -> Vec<PathBuf> {
     let system = READABLE.iter().map(PathBuf::from).chain(developer_folder().map(bundle));
-    system.chain(READABLE_IN_HOME.iter().map(|path| home.join(path))).collect()
+    let etc = READABLE_IN_ETC.iter().map(|name| Path::new("/private/etc").join(name));
+    system.chain(etc).chain(READABLE_IN_HOME.iter().map(|path| home.join(path))).collect()
 }
 
 pub fn check(_: &Policy) -> Result<()> {

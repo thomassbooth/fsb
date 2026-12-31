@@ -59,10 +59,16 @@ logins, are in `~/.fsb`.
 It gets this project and the internet, and nothing else of yours.
 
 - **Files:** it can change the project it is started in: the whole git repository, or
-  the folder outside one. It can read system tools, Homebrew, Nix and Rust toolchains.
-  The rest of your files, keys and the Keychain are out of reach.
+  the folder outside one. It can read system tools, Homebrew, Nix and Rust toolchains,
+  and the few files in `/etc` that common tools need. On Linux it can read an app in `/opt`
+  only if that is on your `PATH`, or is what you run. The rest of your files, keys and the
+  Keychain are out of reach.
 - **Kept as they are:** git's hooks and config, and settings that other programs act
   on, such as `.vscode`, `.envrc`, `.mcp.json` and `.claude/settings.json`.
+- **New repositories:** outside a git repository the agent cannot make one there, as your
+  own git would obey its config. If you want one, run `git init` before fsb. It can make
+  them in folders of the project, and fsb names those afterwards: look at their
+  `.git/config` and `.git/hooks` before you use git there.
 - **Internet:** open. It can run servers of its own, but not reach those that were
   already running on your machine. Their port numbers are closed for other machines too,
   except 22, 80 and 443: fsb says so if one of yours is on those.
@@ -87,7 +93,8 @@ let it read one path or environment variable more. For something stricter:
 ## On Linux
 
 Linux can keep a file as it is but not keep one from being made. fsb removes a new
-`.mcp.json` and the like as soon as it is made, and tells you afterwards.
+`.mcp.json` and the like as soon as it is made, and tells you afterwards. Outside a
+repository it puts an empty `.git` folder there during the run, so that none can be made.
 
 ## Codex
 

@@ -34,7 +34,7 @@ have a skill, do what its line says by hand.
   `property-test`, then `prune-tests`. State the rule that must always hold, try every
   small input against it, plant bugs to see them caught, then drop the examples that are
   now covered.
-- **You changed something where order matters**, such as `session`, `guard`, `link`,
+- **You changed something where order matters**, such as `session`, `guard`, `place`, `link`,
   starting, stopping, cleanup or shared logins: use `model-check`. Try every order of
   events, with a crash at each step.
 

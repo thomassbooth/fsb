@@ -225,6 +225,7 @@ skip its first-run questions.
 |---|---|---|
 | Files | a mount namespace: others do not exist | Seatbelt: others are denied |
 | Kept files that do not exist yet | removed as soon as they are made | cannot be made |
+| A `.git` where there is none | an empty folder holds its place, read-only inside | cannot be made |
 | Public internet | an empty network namespace, with a socket to the proxy | direct connections are denied, but for this machine |
 | This machine's servers | not in the network namespace | those that ran before are denied, by port |
 | Processes | a PID namespace: all end with the first one | found and killed by fsb |
@@ -237,9 +238,12 @@ skip its first-run questions.
   own, all ports are open but those already in use, so it can reach one you start later.
 - **macOS:** a process that hides from the search can outlive the run. It stays inside
   Seatbelt.
-- **Both, not yet closed:** in a folder that is not a repository, the agent can make one,
-  and its config can name a program that your own git then runs. The same goes for a
-  repository made in a folder inside the project.
+- **Both:** the agent can make a repository in a folder of the project, as project
+  generators do, and your own git obeys its config. fsb names new ones when the run ends,
+  a few folders deep. It does not see changes to the config of one that was there before,
+  and an editor that looks for repositories by itself could open one during the run.
+- **Both:** the names of this machine's accounts can be read, as many tools look up their
+  user in `/etc/passwd`.
 - **Both:** programs that ignore proxy settings have no internet. That includes git over
   SSH, and anything over UDP.
 

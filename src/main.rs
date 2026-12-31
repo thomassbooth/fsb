@@ -197,6 +197,10 @@ fn supervise(id: String, dir: RunDir, policy: Policy) -> Result<ExitCode> {
     session::forward_signals();
     workspace::prepare(&policy)?;
     let env = isolation::prepare(dir.path())?;
+    let repositories = match &policy.workspace {
+        Workspace::Live { root } => workspace::repositories(root),
+        _ => Default::default(),
+    };
     for note in &policy.notes {
         eprintln!("fsb: {note}");
     }
@@ -234,7 +238,17 @@ fn supervise(id: String, dir: RunDir, policy: Policy) -> Result<ExitCode> {
         }
     }
     let keep = match &sandbox.policy.workspace {
-        Workspace::Live { .. } => false,
+        Workspace::Live { root } => {
+            for made in workspace::repositories(root).difference(&repositories) {
+                // Quoted, as the agent chose the name and this is a terminal.
+                eprintln!(
+                    "fsb: the agent made a git repository in {:?}: look at .git/config and \
+                     .git/hooks there before you use git in it",
+                    made.strip_prefix(root).unwrap_or(made)
+                );
+            }
+            false
+        }
         Workspace::Empty { root } => {
             fs::read_dir(root).map_or(true, |mut files| files.next().is_some())
         }

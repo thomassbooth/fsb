@@ -34,17 +34,19 @@ pub fn discover(options: &Options) -> Result<Facts> {
     } else {
         isolation::busy_ports()?
     };
+    let path = env::var_os("PATH").unwrap_or_default();
+    let system = isolation::system(&home, &path, &program);
     Ok(Facts {
         git: repository(&start)?,
         start,
         program,
         installed,
-        system: isolation::system(&home),
+        system,
         reads,
         rustup: Some(home.join(".rustup")).filter(|path| path.is_dir()),
         shell: isolation::SHELL,
         env: env::vars_os().collect(),
-        tool_env: isolation::tool_env(&env::var_os("PATH").unwrap_or_default()),
+        tool_env: isolation::tool_env(&path),
         busy_ports,
         home,
     })

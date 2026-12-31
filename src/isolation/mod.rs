@@ -12,6 +12,8 @@ mod guard;
 #[cfg(target_os = "linux")]
 pub mod link;
 #[cfg(target_os = "linux")]
+mod place;
+#[cfg(target_os = "linux")]
 #[path = "bubblewrap.rs"]
 mod system;
 #[cfg(target_os = "linux")]
