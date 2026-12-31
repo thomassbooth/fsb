@@ -41,6 +41,19 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
       - run: cargo test --locked --target ${{ matrix.target }}
+      - name: TEMPORARY diagnosis
+        if: failure()
+        run: |
+          set +e
+          F=target/${{ matrix.target }}/debug/fsb
+          type -a curl; curl --version | head -1; curl-config --ca
+          ls -l /etc/ssl/cert.pem /usr/local/etc/ca-certificates /usr/local/etc/openssl@3
+          env | grep -iE 'cert|ssl|proxy'
+          curl -sS -o /dev/null -w 'outside %{http_code}\n' https://example.com
+          SSL_CERT_FILE=/etc/ssl/cert.pem curl -sS -o /dev/null -w 'outside, that list %{http_code}\n' https://example.com
+          $F -- curl -v -o /dev/null https://example.com 2>&1 | grep -iE 'ca|cert|issuer|ssl' | head -20
+          $F --only-listed -- curl -sS https://api.github.com/zen
+          getent ahosts api.github.com; grep -i github /etc/hosts; cat /etc/resolv.conf
       - run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Package
         run: |

@@ -430,8 +430,11 @@ fn run() -> Result<ExitStatus> {
     for path in guard.finish() {
         eprintln!("fsb: removed {}, which the agent may not make", path.display());
     }
-    for domain in refused.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        eprintln!("fsb: blocked {domain} (to allow it: --allow {domain})");
+    for (domain, error) in refused.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        match error {
+            None => eprintln!("fsb: blocked {domain} (to allow it: --allow {domain})"),
+            Some(error) => eprintln!("fsb: could not reach {domain}: {error}"),
+        }
     }
     let keep = match &sandbox.workspace {
         Workspace::Here { .. } => false,

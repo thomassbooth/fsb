@@ -1,5 +1,5 @@
 //! The sandbox's only way out: an HTTPS CONNECT proxy that allows listed domains.
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
@@ -9,8 +9,8 @@ use std::time::Duration;
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_REFUSED: usize = 20;
 
-/// The domains that were asked for and are not allowed.
-pub type Refused = Arc<Mutex<BTreeSet<String>>>;
+/// The domains that were asked for in vain, and why if it is not that they are not allowed.
+pub type Refused = Arc<Mutex<BTreeMap<String, Option<String>>>>;
 
 pub fn start(allowed: Vec<String>) -> io::Result<(u16, Refused)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -44,23 +44,27 @@ fn serve(mut client: TcpStream, allowed: &[String], refused: &Refused) -> io::Re
         return refuse(&mut client, "403 Forbidden");
     };
     if !is_allowed(&host, allowed) {
-        note(&host, refused);
+        note(&host, None, refused);
         return refuse(&mut client, "403 Forbidden");
     }
-    let Some(server) = dial(&host) else {
-        return refuse(&mut client, "502 Bad Gateway");
+    let server = match dial(&host) {
+        Ok(server) => server,
+        Err(error) => {
+            note(&host, Some(error.to_string()), refused);
+            return refuse(&mut client, "502 Bad Gateway");
+        }
     };
     client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
     client.set_read_timeout(None)?;
     tunnel(client, server)
 }
 
-/// Keeps a refused domain to show later, if it is one: it is printed on a terminal.
-fn note(host: &str, refused: &Refused) {
+/// Keeps a domain to show later, if it is one: it is printed on a terminal.
+fn note(host: &str, error: Option<String>, refused: &Refused) {
     let plain = host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
     let mut refused = refused.lock().unwrap_or_else(|e| e.into_inner());
     if plain && host.len() < 254 && refused.len() < MAX_REFUSED {
-        refused.insert(host.to_string());
+        refused.insert(host.to_string(), error);
     }
 }
 
@@ -86,12 +90,15 @@ fn is_allowed(host: &str, allowed: &[String]) -> bool {
 }
 
 /// Connects to a checked address, so a listed name cannot lead to the local network.
-fn dial(host: &str) -> Option<TcpStream> {
-    (host, 443)
-        .to_socket_addrs()
-        .ok()?
-        .filter(|a| is_public(a.ip()))
-        .find_map(|a| TcpStream::connect_timeout(&a, Duration::from_secs(10)).ok())
+fn dial(host: &str) -> io::Result<TcpStream> {
+    let mut result = Err(io::Error::other("it has no public address"));
+    for address in (host, 443).to_socket_addrs()?.filter(|a| is_public(a.ip())) {
+        result = TcpStream::connect_timeout(&address, Duration::from_secs(10));
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
 }
 
 fn is_public(ip: IpAddr) -> bool {

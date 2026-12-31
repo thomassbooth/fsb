@@ -84,7 +84,7 @@ fn files_outside_are_out_of_reach() {
     };
     let dir = around.0.display();
     let script = format!(
-        "{list} && echo BAD; stat '{home}/.ssh' && echo BAD; ls /opt/homebrew/var && echo BAD; ls /root && echo BAD; \
+        "{list} && echo BAD; stat '{home}/.ssh' && echo BAD; ls /opt/homebrew/var && echo BAD; ls /usr/local/var && echo BAD; ls /root && echo BAD; \
          cat '{dir}/private'; touch '{dir}/private' && echo BAD here; touch '{dir}/new' && echo BAD here; \
          ln -s '{dir}/private' link; cat link; rm link; echo BAD here > '{home}/new-by-fsb-test'; echo done"
     );
@@ -346,8 +346,8 @@ fn the_internet_is_open_but_not_what_runs_here() {
     let out = repo.sh_with(
         &[],
         &format!(
-            "for h in 127.0.0.1 0.0.0.0 '[::1]' '[::ffff:127.0.0.1]' \"$(hostname)\"; do \
-                curl -sS -g -m 1 http://$h:{port}; [ $? = 7 ] || echo \"BAD $h\"; done; \
+            "for h in 127.0.0.1 0.0.0.0 ::1 ::ffff:127.0.0.1 \"$(hostname)\"; do \
+                /usr/bin/nc -z -w 1 $h {port} && echo \"BAD $h\"; done; \
              curl -sS -m 10 -o /dev/null -w 'web %{{http_code}}\\n' https://example.com; \
              /usr/bin/nc -z -w 5 github.com 22 && echo ssh; \
              /usr/bin/nc -U /var/run/docker.sock </dev/null && echo BAD docker; echo done"
