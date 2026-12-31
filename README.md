@@ -40,7 +40,8 @@ On Intel, use `fsb-x86_64-apple-darwin.tar.gz` instead. Nothing else is needed.
        sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
 It needs Linux 6.7 or later, which `uname -r` shows. On an older one, such as Debian 12's,
-use `fsb --only-listed`.
+use `fsb --only-listed`. Before 6.12, that is also needed on a desktop: fsb says so and does
+not start otherwise, as an agent could reach the display and read what you type.
 
 ### With Rust
 
@@ -134,4 +135,5 @@ merge that. Then tag it on `main`:
     git push origin v0.1.0
 
 GitHub tests fsb on macOS and Linux, on Intel and ARM, and publishes the four packages
-with their checksums if all pass. Every pull request is tested the same way.
+with their checksums if all pass. Nothing else is built or tested there, so run the tests on
+both systems before you tag.
