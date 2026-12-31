@@ -16,11 +16,6 @@ use std::time::Duration;
 
 static MASTER: AtomicI32 = AtomicI32::new(-1);
 
-#[cfg(target_os = "linux")]
-pub fn redirected() -> Vec<PathBuf> {
-    Vec::new() // open files can be looked at whatever their path
-}
-
 /// The files that standard streams go to. Some programs stop if they may not look at them.
 #[cfg(target_os = "macos")]
 pub fn redirected() -> Vec<PathBuf> {
@@ -45,6 +40,7 @@ pub fn redirected() -> Vec<PathBuf> {
 pub struct Terminal {
     master: File,
     slave: File,
+    #[cfg_attr(target_os = "linux", expect(dead_code, reason = "only macOS needs it"))]
     pub path: PathBuf,
 }
 

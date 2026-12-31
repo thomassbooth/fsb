@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use super::Access;
+use crate::policy::Access;
 
 pub struct Guard {
     root: PathBuf,

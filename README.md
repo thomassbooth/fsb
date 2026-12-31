@@ -8,6 +8,7 @@ bubblewrap and Landlock.
     cd my-project
     fsb claude            # or any other agent
     fsb -- npm test       # or any other command
+    fsb --dry-run claude  # shows what it would be allowed, without running it
 
 ## Install
 
@@ -108,9 +109,12 @@ On macOS, Codex's own sandbox has to be off, as one cannot be inside another:
 
 ## Layout
 
-`src/isolation` applies the rules and has a part for each system. `workspace`
-is where the agent works, `proxy` the way to the internet,
-`terminal` and `session` its terminal and processes, `agent` what is known of each agent.
+This is the layout today. [ARCHITECTURE.md](ARCHITECTURE.md) has the one it is moving to.
+
+`cli` reads the arguments and `discover` looks at the machine. From those two, `policy`
+decides all that a run may do, without touching anything. `isolation` applies that and has
+a part for each system. `workspace` makes the folders of a run, `proxy` is the way to the
+internet, and `terminal` and `session` are its terminal and processes.
 
 ## Tests
 

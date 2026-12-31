@@ -379,3 +379,20 @@ fn detached_processes_are_stopped_too() {
     let alive = Command::new("kill").args(["-0", pid]).output().unwrap().status.success();
     assert!(!alive, "{output}");
 }
+
+#[test]
+fn a_dry_run_shows_the_policy_and_runs_nothing() {
+    let repo = Repo::new("dry");
+    let out = repo.sh_with(&["--dry-run", "--env", "FSB_TEST_SECRET"], "touch ran");
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    let line = |name: &str, rest: &str| {
+        let root = repo.0.display();
+        shown.lines().any(|line| line == format!("{name:<9} {root}{rest}"))
+    };
+    assert!(line("write", "") && line("keep", "/.git/hooks"), "{shown}");
+    assert!(shown.contains("FSB_TEST_SECRET") && !shown.contains("leaked"), "{shown}");
+    assert!(!repo.0.join("ran").exists());
+    let temp = shown.lines().find_map(|line| line.strip_prefix("write")).unwrap().trim();
+    assert!(!PathBuf::from(temp).exists(), "{temp}");
+}

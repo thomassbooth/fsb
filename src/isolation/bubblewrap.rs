@@ -10,8 +10,9 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{Access, Network, Rules};
+use super::Doors;
 use crate::Result;
+use crate::policy::{Access, LocalServers, Network, Policy};
 
 const READABLE: &[&str] = &[
     "/usr",
@@ -42,14 +43,27 @@ pub fn cache_dir(home: &Path) -> PathBuf {
 
 pub const SHELL: &str = "/bin/sh";
 
-pub fn prepare(_: &Path) -> Result<()> {
-    Ok(()) // the certificates in /etc can be read
+/// The system's tools and libraries, and toolchains.
+pub fn system(home: &Path) -> Vec<PathBuf> {
+    let system = READABLE.iter().map(PathBuf::from);
+    system.chain(READABLE_IN_HOME.iter().map(|path| home.join(path))).collect()
 }
 
-pub fn add_tools(_: &mut Command, _: &OsStr, _: &Path) {}
+pub fn prepare(_: &Path) -> Result<Vec<(&'static str, OsString)>> {
+    Ok(Vec::new()) // the certificates in /etc can be read
+}
 
-/// Says what to do if this system does not let bubblewrap work.
-pub fn check() -> Result<()> {
+pub fn tool_env(_: &OsStr) -> Vec<(&'static str, OsString)> {
+    Vec::new()
+}
+
+/// Says why a policy cannot be enforced here, or what to do if bubblewrap does not work.
+pub fn check(policy: &Policy) -> Result<()> {
+    if let Network::Listed { local_servers, .. } = &policy.network
+        && *local_servers != LocalServers::default()
+    {
+        return Err("--local does not go with --only-listed on Linux".into());
+    }
     let trial = Command::new("bwrap")
         .args(["--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "true"])
         .output();
@@ -68,21 +82,17 @@ pub fn check() -> Result<()> {
     }
 }
 
-pub fn command(rules: &Rules, command: &[OsString]) -> Result<Command> {
+pub fn command(policy: &Policy, doors: &Doors, command: &[OsString]) -> Result<Command> {
     let mut mounts = Mounts::default();
-    for path in READABLE.iter().map(PathBuf::from) {
-        mounts.read(&path);
+    for path in &policy.system {
+        mounts.read(path);
     }
-    for path in READABLE_IN_HOME.iter().map(|path| rules.home.join(path)) {
-        mounts.read(&path);
-    }
-    for access in &rules.files {
+    for access in &policy.files {
         match access {
             Access::Read(path) => mounts.read(path),
             Access::Write(path) => mounts.write(path),
             Access::Keep(path) => mounts.keep(path, false)?,
             Access::KeepAll(path) => mounts.keep(path, true)?,
-            Access::Inspect(_) => {} // an open file can always be looked at here
         }
     }
 
@@ -90,7 +100,7 @@ pub fn command(rules: &Rules, command: &[OsString]) -> Result<Command> {
     sandboxed.args(["--unshare-pid", "--unshare-ipc", "--unshare-cgroup-try", "--die-with-parent"]);
     sandboxed.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]).args(mounts.args);
     let read_only = ["--remount-ro", "/"]; // or what is written elsewhere would just vanish
-    match &rules.network {
+    match &policy.network {
         Network::Open { closed } => {
             let ports = open_ports(closed)?;
             // SAFETY: only async-signal-safe calls between fork and exec.
@@ -107,12 +117,15 @@ pub fn command(rules: &Rules, command: &[OsString]) -> Result<Command> {
             }
             sandboxed.args(read_only).arg("--");
         }
-        Network::Listed { proxy_port, proxy_socket, .. } => {
+        Network::Listed { .. } => {
+            let (Some(port), Some(socket)) = (doors.proxy_port, doors.proxy_socket) else {
+                return Err("no way to the proxy".into());
+            };
             // Without a network, a socket is the only way to the proxy.
             sandboxed.arg("--unshare-net");
             sandboxed.arg("--ro-bind").arg(env::current_exe()?).arg(LINK);
-            sandboxed.arg("--bind").args([proxy_socket, proxy_socket]);
-            sandboxed.args(read_only).args(["--", LINK, &proxy_port.to_string()]).arg(proxy_socket);
+            sandboxed.arg("--bind").args([socket, socket]);
+            sandboxed.args(read_only).args(["--", LINK, &port.to_string()]).arg(socket);
         }
     }
     sandboxed.args(command);
