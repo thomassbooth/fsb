@@ -1,47 +1,59 @@
-//! Leads from a sandbox without a network to fsb's proxy, over a socket that is a file.
+//! Leads from a sandbox without a network to ports of this machine, over sockets that are
+//! files: one for each port, with its number as the name.
 use std::fs;
 use std::io;
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use crate::core::Result;
 
 /// The end outside.
 pub struct Link {
-    pub socket: PathBuf,
+    pub folder: PathBuf,
+    pub ports: Vec<u16>,
 }
 
 impl Link {
-    pub fn start(id: &str, port: u16) -> io::Result<Self> {
+    pub fn start(id: &str, ports: Vec<u16>) -> io::Result<Self> {
         // A socket's path has a limit of 108 bytes, which one in a home folder can pass.
-        let dir = PathBuf::from(format!("/tmp/fsb-{id}"));
-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let link = Self { socket: dir.join("proxy") };
-        let listener = UnixListener::bind(&link.socket)?;
-        thread::spawn(move || {
-            for inside in listener.incoming().flatten() {
-                thread::spawn(move || {
-                    TcpStream::connect((Ipv4Addr::LOCALHOST, port))
-                        .and_then(|proxy| join(proxy, inside))
-                });
-            }
-        });
+        let folder = PathBuf::from(format!("/tmp/fsb-{id}"));
+        fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        let link = Self { folder, ports };
+        for port in link.ports.iter().copied() {
+            let listener = UnixListener::bind(link.folder.join(port.to_string()))?;
+            thread::spawn(move || {
+                for inside in listener.incoming().flatten() {
+                    thread::spawn(move || connect(port).and_then(|server| join(server, inside)));
+                }
+            });
+        }
         Ok(link)
     }
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
-        let _ = self.socket.parent().map(fs::remove_dir_all);
+        let _ = fs::remove_dir_all(&self.folder);
     }
 }
 
-/// The end inside: listens on the proxy's port, in a process of its own.
-pub fn listen(port: u16, socket: PathBuf) -> Result<()> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+fn connect(port: u16) -> io::Result<TcpStream> {
+    let addresses: [SocketAddr; 2] =
+        [(Ipv4Addr::LOCALHOST, port).into(), (Ipv6Addr::LOCALHOST, port).into()];
+    TcpStream::connect(&addresses[..])
+}
+
+/// The end inside: listens on the same ports, in a process of its own.
+pub fn listen(folder: &Path, ports: &[u16]) -> Result<()> {
+    let mut listeners = Vec::new();
+    for port in ports {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, *port))
+            .map_err(|error| format!("cannot open port {port} in the sandbox: {error}"))?;
+        listeners.push((listener, folder.join(port.to_string())));
+    }
     // SAFETY: there is one thread, so the child may run ordinary code.
     match unsafe { libc::fork() } {
         -1 => Err(io::Error::last_os_error().into()),
@@ -53,15 +65,22 @@ pub fn listen(port: u16, socket: PathBuf) -> Result<()> {
                     libc::close(fd);
                 }
             }
-            for client in listener.incoming().flatten() {
-                let socket = socket.clone();
-                thread::spawn(move || {
-                    UnixStream::connect(socket).and_then(|out| join(client, out))
-                });
+            let serving = listeners
+                .into_iter()
+                .map(|(listener, socket)| thread::spawn(move || serve(&listener, &socket)));
+            for thread in serving.collect::<Vec<_>>() {
+                let _ = thread.join();
             }
             std::process::exit(0)
         }
         _ => Ok(()),
+    }
+}
+
+fn serve(listener: &TcpListener, socket: &Path) {
+    for client in listener.incoming().flatten() {
+        let socket = socket.to_path_buf();
+        thread::spawn(move || UnixStream::connect(socket).and_then(|out| join(client, out)));
     }
 }
 

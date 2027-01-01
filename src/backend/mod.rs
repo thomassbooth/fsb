@@ -26,8 +26,8 @@ pub struct Run<'a> {
     pub id: &'a str,
     /// The run's own folder.
     pub dir: &'a Path,
-    /// The port of fsb's proxy, if the network is limited to listed domains.
-    pub proxy_port: Option<u16>,
+    /// The port of fsb's proxy, the only way out.
+    pub proxy_port: u16,
 }
 
 /// A way to hold programs to a policy that this machine can enforce: `core::compare` has

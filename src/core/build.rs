@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::{Access, Facts, LocalServers, Network, Options, Policy, Result, Workspace, protected};
+use super::{
+    Access, Facts, LocalServers, Network, Options, Policy, Result, Sites, Workspace, protected,
+};
 
 const DOMAINS: &[&str] = &[
     "github.com",
@@ -59,7 +61,7 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
     // By its path, so that what the shell would find is what runs.
     let arguments = options.command.iter().skip(1).cloned();
     let command = [facts.program.clone().into()].into_iter().chain(arguments).collect();
-    let (network, mut notes) = network(options, facts);
+    let mut notes = Vec::new();
     if options.command.is_empty() {
         let root = workspace.root().display();
         notes.push(format!("this terminal can change only {root}. To leave it: exit"));
@@ -82,7 +84,7 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
         temp,
         system,
         files,
-        network,
+        network: network(options, facts),
         env,
         notes,
     })
@@ -134,22 +136,21 @@ fn workspace(options: &Options, facts: &Facts, dir: &Path) -> Result<(Workspace,
     Ok((Workspace::Live { root }, facts.start.clone()))
 }
 
-/// The network, and what the user should know about it.
-fn network(options: &Options, facts: &Facts) -> (Network, Vec<String>) {
-    let local_servers = options.local_servers.clone();
-    if options.only_listed {
-        let usual = DOMAINS.iter();
-        let domains = usual.map(|domain| domain.to_string()).chain(options.domains.clone());
-        return (Network::Listed { domains: domains.collect(), local_servers }, Vec::new());
-    }
-    let LocalServers::Only(open) = local_servers else {
-        return (Network::Open { closed: Vec::new() }, Vec::new());
+fn network(options: &Options, facts: &Facts) -> Network {
+    let sites = if options.only_listed {
+        let usual = DOMAINS.iter().map(|domain| domain.to_string());
+        Sites::Listed(usual.chain(options.domains.clone()).collect())
+    } else {
+        Sites::Public
     };
-    let busy = facts.busy_ports.iter().copied().filter(|port| !open.contains(port));
-    // These ports are closed for every machine, and the internet needs a few.
-    let (needed, closed) = busy.partition::<Vec<_>, _>(|port| [22, 80, 443].contains(port));
-    let note = |port| format!("the sandbox can reach the server on port {port} of this machine");
-    (Network::Open { closed }, needed.into_iter().map(note).collect())
+    let mut servers = match &options.local_servers {
+        LocalServers::Only(ports) => ports.clone(),
+        LocalServers::All => facts.busy_ports.clone(),
+    };
+    servers.sort_unstable();
+    servers.dedup();
+    let closed = facts.busy_ports.iter().copied().filter(|port| !servers.contains(port)).collect();
+    Network { sites, servers, closed }
 }
 
 fn env(
@@ -418,29 +419,29 @@ mod tests {
         }
     }
 
+    /// Each set of ports in use, with each that can be asked for, in any order and twice.
     #[test]
-    fn every_busy_port_is_closed_opened_or_noted() {
+    fn a_server_here_is_open_only_if_asked_for() {
         const PORTS: [u16; 5] = [22, 80, 443, 5432, 11434];
         let subset = |bits: u32| -> Vec<u16> {
             (0..5).filter(|i| bits & (1 << i) != 0).map(|i| PORTS[i as usize]).collect()
         };
-        for (busy, open) in (0..32).flat_map(|busy| (0..32).map(move |open| (busy, open))) {
-            let (busy, open) = (subset(busy), subset(open));
+        for (busy, asked) in (0..32).flat_map(|busy| (0..32).map(move |asked| (busy, asked))) {
+            let (busy, asked) = (subset(busy), subset(asked));
+            let twice = asked.iter().rev().chain(&asked).copied().collect();
             let facts = Facts { busy_ports: busy.clone(), ..facts() };
-            let local_servers = LocalServers::Only(open.clone());
-            let policy = policy(&Options { local_servers, ..options() }, &facts);
-            let Network::Open { closed } = &policy.network else { panic!("it is open") };
-            for port in PORTS {
-                let noted = policy.notes.iter().any(|note| note.contains(&format!("port {port} ")));
-                let states = [closed.contains(&port), noted, open.contains(&port)];
-                let count = states.iter().filter(|state| **state).count();
-                let expected = usize::from(busy.contains(&port) || open.contains(&port));
-                assert_eq!(count, expected, "port {port}, busy {busy:?}, open {open:?}");
+            for (local_servers, open) in
+                [(LocalServers::Only(twice), &asked), (LocalServers::All, &busy)]
+            {
+                let network = policy(&Options { local_servers, ..options() }, &facts).network;
+                assert_eq!(network.sites, Sites::Public);
+                assert_eq!(&network.servers, open, "busy {busy:?}");
+                for port in PORTS {
+                    let closed = busy.contains(&port) && !open.contains(&port);
+                    assert_eq!(network.closed.contains(&port), closed, "{port}, busy {busy:?}");
+                }
             }
         }
-        let facts = Facts { busy_ports: PORTS.to_vec(), ..facts() };
-        let all = policy(&Options { local_servers: LocalServers::All, ..options() }, &facts);
-        assert_eq!((all.network, all.notes), (Network::Open { closed: vec![] }, vec![]));
     }
 
     #[test]

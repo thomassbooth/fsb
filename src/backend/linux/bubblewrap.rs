@@ -1,46 +1,38 @@
-//! Linux: bubblewrap builds a file system of only what is allowed, and Landlock closes
-//! the ports of servers on this machine.
+//! Linux: bubblewrap builds a file system of only what is allowed, and a network with
+//! nothing in it but the links to fsb's proxy and to servers that were asked for.
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::guard::Guard;
-use super::landlock;
 use super::link::Link;
 use crate::backend::{Run, SandboxBackend};
-use crate::core::{Access, Network, Policy, Result};
+use crate::core::{Access, Policy, Result};
 
 /// Where the sandbox has fsb itself, for its part inside.
 const INSIDE: &str = "/fsb-inside";
 
 pub struct Bubblewrap {
     guard: Guard,
-    link: Option<Link>,
-    proxy_port: Option<u16>,
+    link: Link,
 }
 
 impl SandboxBackend for Bubblewrap {
     const TAKES_TERMINAL: bool = true;
 
     fn open(policy: &Policy, run: &Run) -> Result<Self> {
-        let link = run.proxy_port.map(|port| Link::start(run.id, port)).transpose()?;
-        Ok(Self { guard: Guard::start(&policy.files)?, link, proxy_port: run.proxy_port })
+        let ports = [&[run.proxy_port], &policy.network.servers[..]].concat();
+        Ok(Self { guard: Guard::start(&policy.files)?, link: Link::start(run.id, ports)? })
     }
 
     fn env(&self) -> &[(&'static str, OsString)] {
         &[]
     }
 
-    fn command(
-        &self,
-        policy: &Policy,
-        terminal: Option<&Path>,
-        command: &[OsString],
-    ) -> Result<Command> {
+    fn command(&self, policy: &Policy, _: Option<&Path>, command: &[OsString]) -> Result<Command> {
         let mut mounts = Mounts::default();
         for path in &policy.system {
             mounts.read(path);
@@ -57,38 +49,17 @@ impl SandboxBackend for Bubblewrap {
         let mut sandboxed = Command::new("bwrap");
         sandboxed.args([
             "--unshare-pid",
+            "--unshare-net",
             "--unshare-ipc",
             "--unshare-cgroup-try",
             "--die-with-parent",
         ]);
         sandboxed.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]).args(mounts.args);
-        let mut inside: Vec<OsString> = Vec::new();
-        match &policy.network {
-            Network::Open { closed } => {
-                let ports = landlock::open_ports(closed)?;
-                // SAFETY: restrict makes only system calls.
-                unsafe { sandboxed.pre_exec(move || landlock::restrict(&ports)) };
-            }
-            Network::Listed { .. } => {
-                let (Some(port), Some(link)) = (self.proxy_port, &self.link) else {
-                    return Err("no way to the proxy".into());
-                };
-                let socket = &link.socket;
-                // Without a network, a socket is the only way to the proxy.
-                sandboxed.arg("--unshare-net");
-                sandboxed.arg("--bind").args([socket, socket]);
-                inside.extend([port.to_string().into(), socket.into()]);
-            }
-        }
-        let needs_inside = terminal.is_some() || !inside.is_empty();
-        if needs_inside {
-            sandboxed.arg("--ro-bind").arg(env::current_exe()?).arg(INSIDE);
-        }
+        sandboxed.arg("--ro-bind").arg(env::current_exe()?).arg(INSIDE);
+        sandboxed.arg("--ro-bind").args([&self.link.folder, &self.link.folder]);
         // Or what is written elsewhere would just vanish.
-        sandboxed.args(["--remount-ro", "/", "--"]);
-        if needs_inside {
-            sandboxed.arg(INSIDE).args(inside).arg("--");
-        }
+        sandboxed.args(["--remount-ro", "/", "--", INSIDE]).arg(&self.link.folder);
+        sandboxed.args(self.link.ports.iter().map(u16::to_string)).arg("--");
         sandboxed.args(command);
         Ok(sandboxed)
     }

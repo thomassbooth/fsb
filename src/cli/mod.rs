@@ -7,7 +7,8 @@ pub const USAGE: &str = "\
 usage: fsb [OPTIONS] [--] [COMMAND [ARGS...]]
 
 Opens a terminal, or runs COMMAND, with this project and the internet, and nothing else
-of yours: not your other files, keys, environment or local servers.
+of yours: not your other files, keys, environment, local servers or network. All that it
+sends goes through a proxy, so what does not use one has no internet.
 
 It works in this very folder, or all of the git repository that it is in. Git's hooks
 and config, and settings of editors and coding agents, cannot be changed.
@@ -21,7 +22,7 @@ copied to all of them.
   --read PATH      also allow reading PATH
   --env NAME       pass the environment variable NAME in
   --local [PORT]   also allow connecting to the server on PORT of this machine, such as
-                   a local model, or without PORT to all servers on it
+                   a local model, or without PORT to all that run now
   --dry-run        show what would be allowed, without running it
   --help           show this
 ";

@@ -112,11 +112,13 @@ pub fn tool_env(_: &OsStr) -> Vec<(&'static str, OsString)> {
     Vec::new()
 }
 
-/// The ports that programs on this machine listen on.
+/// The ports that programs on this machine listen on, without those below 1024: in a
+/// sandbox's own network only root could listen on them, so none can lead to one.
 pub fn busy_ports() -> io::Result<Vec<u16>> {
     let mut ports = listening(&fs::read_to_string("/proc/net/tcp")?);
     // There is no such file without IPv6.
     ports.extend(listening(&fs::read_to_string("/proc/net/tcp6").unwrap_or_default()));
+    ports.retain(|port| *port >= 1024);
     ports.sort_unstable();
     ports.dedup();
     Ok(ports)

@@ -12,7 +12,7 @@ use super::terminal::Terminal;
 use super::watchdog::{self, Watchdog};
 use super::workspace::{self, RunDir};
 use crate::backend::{Run, SandboxBackend};
-use crate::core::{Network, Policy, Result, Workspace};
+use crate::core::{Policy, Result, Workspace};
 use crate::git::git;
 
 struct Sandbox<B> {
@@ -20,8 +20,7 @@ struct Sandbox<B> {
     backend: B,
     dir: RunDir,
     policy: Policy,
-    /// None if the internet is open.
-    proxy_port: Option<u16>,
+    proxy_port: u16,
     watchdog: Watchdog,
 }
 
@@ -39,15 +38,13 @@ impl<B: SandboxBackend> Sandbox<B> {
             .env_clear()
             .envs(&self.policy.env)
             .envs(self.backend.env().iter().cloned());
-        if let Some(port) = self.proxy_port {
-            for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
-                child.env(name, format!("http://127.0.0.1:{port}"));
-            }
-            for name in ["NO_PROXY", "no_proxy"] {
-                child.env(name, "localhost,127.0.0.1,::1");
-            }
-            child.env("NODE_USE_ENV_PROXY", "1");
+        for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+            child.env(name, format!("http://127.0.0.1:{}", self.proxy_port));
         }
+        for name in ["NO_PROXY", "no_proxy"] {
+            child.env(name, "localhost,127.0.0.1,::1");
+        }
+        child.env("NODE_USE_ENV_PROXY", "1");
         child.env(watchdog::MARKER, &self.id);
         let slave = terminal.filter(|_| !B::TAKES_TERMINAL).map(Terminal::slave_fd);
         // SAFETY: only async-signal-safe calls between fork and exec.
@@ -161,13 +158,7 @@ pub fn supervise<B: SandboxBackend>(id: String, dir: RunDir, policy: Policy) -> 
     for note in &policy.notes {
         eprintln!("fsb: {note}");
     }
-    let (proxy_port, refused) = match &policy.network {
-        Network::Open { .. } => Default::default(),
-        Network::Listed { domains, .. } => {
-            let (port, refused) = proxy::start(domains.clone())?;
-            (Some(port), refused)
-        }
-    };
+    let (proxy_port, refused) = proxy::start(policy.network.sites.clone())?;
     let backend = B::open(&policy, &Run { id: &id, dir: dir.path(), proxy_port })?;
     let mut sandbox = Sandbox { id, backend, dir, policy, proxy_port, watchdog };
 
