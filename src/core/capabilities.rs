@@ -2,7 +2,7 @@
 //! ever weaker without a word.
 use std::fmt;
 
-use super::{Access, Policy, Result, Sites};
+use super::{Access, Policy, Result, Sites, write_line};
 
 /// How well this machine can enforce one protection. The text says what is wrong, and what
 /// to do about it if there is something.
@@ -48,7 +48,7 @@ impl fmt::Display for Shortfalls {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         for (name, all) in [("weaker", &self.weaker), ("limit", &self.limited)] {
             for why in all {
-                writeln!(f, "{name:<9} {why}")?;
+                write_line(f, name, why)?;
             }
         }
         Ok(())

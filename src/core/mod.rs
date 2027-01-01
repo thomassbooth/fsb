@@ -12,5 +12,6 @@ pub use build::{build, project_name};
 pub use capabilities::{Capabilities, Support, compare};
 pub use error::Result;
 pub use policy::{
-    Access, Facts, Git, LocalServers, Network, Options, Policy, Sites, Socket, Workspace,
+    Access, Facts, Git, LocalServers, Network, Options, Policy, Sites, Socket, Workspace, one_line,
+    write_line,
 };

@@ -79,6 +79,8 @@ pub struct Git {
 pub struct Policy {
     pub command: Vec<OsString>,
     pub start: PathBuf,
+    /// What has the home of its own: see `build`.
+    pub project: PathBuf,
     pub workspace: Workspace,
     /// The project's own home folder, not yours.
     pub home: PathBuf,
@@ -106,6 +108,7 @@ impl Policy {
         Self {
             command: vec!["true".into()],
             start: "/app".into(),
+            project: "/app".into(),
             workspace: Workspace::Live { root: "/app".into() },
             home: "/home".into(),
             setup: "/setup".into(),
@@ -182,12 +185,33 @@ impl Default for LocalServers {
     }
 }
 
+/// Text with nothing in it that ends a line or upsets a terminal. It can be turned back.
+pub fn one_line(text: &str) -> String {
+    let mut line = String::new();
+    for c in text.chars() {
+        // The last two end a line for some programs.
+        if c.is_control() || matches!(c, '\\' | '\u{2028}' | '\u{2029}') {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line
+}
+
+/// Writes a line of `--dry-run`. The README promises what programs can rely on in it.
+pub fn write_line(f: &mut fmt::Formatter, name: &str, value: &dyn fmt::Display) -> fmt::Result {
+    writeln!(f, "{name:<9} {}", one_line(&value.to_string()))
+}
+
 impl fmt::Display for Policy {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let mut line = |name: &str, value: &dyn fmt::Display| writeln!(f, "{name:<9} {value}");
+        let mut line = |name: &str, value: &dyn fmt::Display| write_line(f, name, value);
         let command: Vec<_> = self.command.iter().map(|word| word.to_string_lossy()).collect();
         line("command", &command.join(" "))?;
         line("start", &self.start.display())?;
+        line("project", &self.project.display())?;
+        line("root", &self.workspace.root().display())?;
         line("home", &self.home.display())?;
         line("setup", &format_args!("{}, copied to the home", self.setup.display()))?;
         for path in &self.system {
@@ -223,5 +247,31 @@ impl fmt::Display for Policy {
             line("note", note)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each text of up to four of the characters that matter.
+    #[test]
+    fn a_shown_value_is_one_line_and_no_two_look_the_same() {
+        const CHARS: &[char] =
+            &['\\', 'n', '\n', '\r', '\u{1b}', '\u{2028}', 'u', '{', '1', 'b', '}', 'é'];
+        let mut texts = vec![String::new()];
+        let mut shown = std::collections::BTreeSet::new();
+        let mut count = 0;
+        for _ in 0..4 {
+            texts =
+                texts.iter().flat_map(|t| CHARS.iter().map(move |c| format!("{t}{c}"))).collect();
+            for text in &texts {
+                let line = one_line(text);
+                assert!(!line.contains(|c: char| c.is_control() || c == '\u{2028}'), "{text:?}");
+                count += 1;
+                assert!(shown.insert(line), "{text:?}");
+            }
+        }
+        assert!(count > 20_000);
     }
 }

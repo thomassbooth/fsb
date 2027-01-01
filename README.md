@@ -133,6 +133,26 @@ For something stricter:
   adds one, such as `api.anthropic.com`. fsb names what it blocked. On macOS the sandbox
   cannot reach servers of its own then.
 
+### For programs: what a run would be allowed
+
+`--dry-run` prints a line for each thing: its kind, spaces, and a value that goes on to the end
+of the line. Programs can rely on these:
+
+| Kind | Value |
+|---|---|
+| `start` | the folder the command starts in |
+| `project` | what has a home of its own: the folder, or the repository with all its worktrees |
+| `root` | the folder it works in: the top of the repository or worktree, or of the clone |
+| `home` | the project's home. Two folders are of one project if this is the same |
+| `read`, `write` | a folder or file that it can read, or change too, but for what `keep` names |
+| `socket` | a Unix socket outside that it can connect to |
+| `env` | the name of a variable that it gets |
+
+The first four are there once each, and the others any number of times. In each value a
+backslash is shown as `\\`, and a character that could end the line or upset a terminal as `\n`
+or `\u{1b}`. The other kinds are for people, and can change. Skip those you do not know. If
+fsb would not start, it prints the reason to standard error and exits with 125.
+
 ## On Linux
 
 Linux can keep a file as it is but not keep one from being made. fsb removes a new

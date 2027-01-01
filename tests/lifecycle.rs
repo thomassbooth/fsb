@@ -97,6 +97,7 @@ fn a_dry_run_shows_the_policy_and_runs_nothing() {
         shown.lines().any(|line| line == format!("{name:<9} {root}{rest}"))
     };
     assert!(line("write", "") && line("keep", "/.git/hooks"), "{shown}");
+    assert!(line("start", "") && line("project", "") && line("root", ""), "{shown}");
     let limits: Vec<_> = shown.lines().filter(|line| line.starts_with("limit ")).collect();
     let expected = match cfg!(target_os = "macos") {
         true => &["a process that hides", "servers that start"][..],

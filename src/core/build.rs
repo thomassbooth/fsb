@@ -40,8 +40,9 @@ const PASSED_ENV: &[&str] = &[
 /// `dir` is a folder for this run alone.
 pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
     let own = facts.home.join(".fsb");
-    let project = own.join("projects").join(project_name(project(facts)));
-    let (home, state) = (project.join("home"), project.join("state"));
+    let project = project(facts);
+    let folder = own.join("projects").join(project_name(project));
+    let (home, state) = (folder.join("home"), folder.join("state"));
     let temp = dir.join("tmp");
     let (workspace, start) = workspace(options, facts, dir)?;
 
@@ -84,6 +85,7 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
     Ok(Policy {
         command,
         start,
+        project: project.into(),
         workspace,
         home,
         setup: own.join("setup"),
