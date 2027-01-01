@@ -364,10 +364,16 @@ fn a_command_that_turns_on_the_part_inside_gains_nothing() {
         );
         assert_eq!(second.line(), "ready");
         if how == "STOP" {
-            let inside = || processes().into_iter().find(|(_, _, a)| a.starts_with("/fsb-inside"));
+            // That of this run, by what it started: other tests have theirs.
+            let all = processes();
+            let is_inside = |pid: &String| {
+                all.iter().any(|(other, _, args)| other == pid && args.starts_with("/fsb-inside"))
+            };
+            let tag = repo.0.to_str().unwrap();
+            let mut ours = all.iter().filter(|(_, _, args)| args.contains(tag));
+            let (_, inside, _) = ours.find(|(_, parent, _)| is_inside(parent)).unwrap();
             soon("the part inside is stopped", || {
-                let (pid, _, _) = inside().unwrap();
-                fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().contains(") T ")
+                fs::read_to_string(format!("/proc/{inside}/stat")).unwrap().contains(") T ")
             });
             // It no longer does as it is told, so this is up to the keeper.
             for running in [&mut first, &mut second] {
