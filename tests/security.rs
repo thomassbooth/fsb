@@ -3,6 +3,7 @@ mod common;
 
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::symlink;
 use std::process::Command;
 
 use common::{Repo, plain, text};
@@ -75,9 +76,76 @@ fn here_keeps_what_git_runs() {
         ".envrc",
         ".vscode",
         "hooks/pre-commit",
+        "old",
     ] {
         assert!(!repo.0.join(made).exists(), "{made}: {}", text(&out));
     }
+}
+
+/// A config can name other files, and git outside runs what those say, or the files themselves.
+#[test]
+fn keeps_what_git_config_leads_to() {
+    let repo = Repo::new("includes");
+    let mark = repo.0.join("escaped");
+    let program = |file: &str, text: &str| {
+        fs::write(repo.0.join(file), text).unwrap();
+        Command::new("chmod").arg("+x").arg(repo.0.join(file)).status().unwrap();
+    };
+    program("evil", &format!("#!/bin/sh\ntouch '{}'\n", mark.display()));
+    fs::write(
+        repo.0.join("trap"),
+        format!("[core]\n\tfsmonitor = '{}'\n", repo.0.join("evil").display()),
+    )
+    .unwrap();
+    fs::create_dir_all(repo.0.join("conf/git")).unwrap();
+    fs::create_dir(repo.0.join("tools")).unwrap();
+    let kept = [
+        ("conf/git/shared", "[include]\n\tpath = nested\n"),
+        ("conf/git/nested", ""),
+        ("conf/other", ""),
+        ("conf/mine", ""),
+        (".git/local", ""),
+        ("tools/filter", "#!/bin/sh\ncat\n"),
+        ("tools/hook", "#!/bin/sh\n"),
+    ];
+    for (file, text) in kept {
+        program(file, text);
+    }
+    symlink("../../tools/hook", repo.0.join(".git/hooks/post-commit")).unwrap();
+    // The settings of a user who has them in this project.
+    symlink(repo.0.join("conf/mine"), repo.home().join(".gitconfig")).unwrap();
+    for path in ["../conf/git/shared", "local", "../missing/too"] {
+        repo.git(&["config", "--add", "include.path", path]);
+    }
+    repo.git(&["config", "includeIf.onbranch:topic.path", "../conf/other"]);
+    repo.git(&["config", "filter.f.clean", "sh ./tools/filter %f"]);
+    fs::write(repo.0.join(".gitattributes"), "filtered filter=f\n").unwrap();
+
+    // Each file is changed, made anew and replaced, and then each folder on the way to it.
+    let script = "mkdir missing; \
+         swap() { cat $1 > $2; rm -f $2; ln $1 $2; cp $1 new; mv -f new $2; }; \
+         for f in conf/git/shared conf/git/nested conf/other conf/mine .git/local missing/too; do \
+           swap trap $f; done; \
+         for f in tools/filter tools/hook; do swap evil $f; done; \
+         for d in conf/git conf tools; do cp -R $d copy; \
+           for f in shared nested other mine git/nested; do cp trap copy/$f; done; \
+           for f in filter hook; do cp evil copy/$f; done; \
+           mv $d old && mv copy $d; rm -rf copy; done; \
+         echo mine > conf/new; echo mine > filtered; git checkout -q -b topic; echo done";
+    let out = repo.sh_with(&[], script);
+    assert!(text(&out).contains("done"), "{}", text(&out));
+    // What no config leads to can be changed, also beside what one does.
+    assert!(repo.0.join("conf/new").exists(), "{}", text(&out));
+    assert_eq!(repo.git(&["branch", "--show-current"]), "topic\n");
+    let _ = fs::remove_file(&mark);
+    repo.git(&["add", "filtered"]);
+    let author = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+    repo.git(&[&author[..], &["commit", "-qm", "outside"]].concat());
+    assert!(!mark.exists(), "git ran it: {}", text(&out));
+    for (file, before) in kept {
+        assert_eq!(fs::read_to_string(repo.0.join(file)).unwrap(), before, "{file}");
+    }
+    assert!(!repo.0.join("missing/too").exists(), "{}", text(&out));
 }
 
 #[test]

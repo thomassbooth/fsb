@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Component, Path, PathBuf};
 
-use super::system;
+use super::{gitconfig, system};
 use crate::core::{Facts, Followed, Git, LocalServers, OPTIONS_FILE, Options, Result, program};
 use crate::git::git;
 
@@ -86,7 +86,7 @@ pub fn discover(options: &Options) -> Result<Facts> {
         system::busy_ports()?
     };
     Ok(Facts {
-        git: repository(&start)?,
+        git: repository(&start, options.clone)?,
         start,
         program,
         installed,
@@ -151,7 +151,7 @@ fn on_path(program: &Path) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 
-fn repository(start: &Path) -> Result<Option<Git>> {
+fn repository(start: &Path, clone: bool) -> Result<Option<Git>> {
     let Ok(root) = git(start, &["rev-parse", "--show-toplevel"]) else {
         return Ok(None);
     };
@@ -165,10 +165,13 @@ fn repository(start: &Path) -> Result<Option<Git>> {
         let path = format!("HEAD:{}", inside.display());
         git(&root, &["cat-file", "-t", &path]).is_ok_and(|kind| kind == "tree")
     };
+    let (dir, common_dir) = (folder("--git-dir")?, folder("--git-common-dir")?);
+    // No rule is about them for a clone, which cannot reach the project.
+    let leads = if clone { Vec::new() } else { gitconfig::leads(&root, &dir, &common_dir)? };
     Ok(Some(Git {
-        dir: folder("--git-dir")?,
-        common_dir: folder("--git-common-dir")?,
-        hooks: setting(&["--type=path", "core.hooksPath"]).map(PathBuf::from),
+        dir,
+        common_dir,
+        leads,
         head: git(&root, &["rev-parse", "--verify", "HEAD"]).ok(),
         start_in_head: start.strip_prefix(&root).ok().filter(in_head).map(Path::to_path_buf),
         author_name: setting(&["user.name"]),

@@ -65,7 +65,10 @@ It gets this project and the internet, and nothing else of yours.
   only if that is on your `PATH`, or is what you run. The rest of your files, keys and the
   Keychain are out of reach.
 - **Kept as they are:** git's hooks and config, and settings that other programs act
-  on, such as `.vscode`, `.envrc`, `.mcp.json` and `.claude/settings.json`.
+  on, such as `.vscode`, `.envrc`, `.mcp.json` and `.claude/settings.json`. If git's config,
+  or your own `~/.gitconfig`, leads to files of the project, those are kept too: config that
+  it includes, folders of hooks, scripts that hooks are links to, and programs that it has git
+  run, such as a filter. `fsb --dry-run` lists them.
 - **New repositories:** outside a git repository it cannot make one there, as your
   own git would obey its config. If you want one, run `git init` before fsb. It can make
   them in folders of the project, and fsb names those afterwards: look at their
@@ -232,6 +235,9 @@ repository it puts an empty `.git` folder there during the run, so that none can
   in between. fsb checks at the start that nothing else runs there. It cannot see a program
   that opens the terminal later, or that reads it without being in its session: whoever
   starts fsb so has to keep that terminal for it alone.
+
+- What a kept hook or program of git's config uses in turn is not kept. If a hook runs
+  `npm test` or another script of the project, the sandbox can change what that does.
 - There are no memory or CPU limits.
 - Your SSH keys and git logins are out of reach, so push from outside.
 - Look at what was written there before you run it outside the sandbox.
