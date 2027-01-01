@@ -15,6 +15,7 @@ why. Ask before you settle one of its open questions.
     cargo test NAME                  # the tests whose names contain NAME
     cargo test                       # all, on this system
     tests/linux/run.sh [NAME]        # on Linux, from a Mac with Docker
+    specs/run.sh                     # the model of how runs start, join and end, with Docker
     cargo fmt --check
     cargo clippy --locked --all-targets -- -D warnings
 
@@ -37,7 +38,8 @@ have a skill, do what its line says by hand.
   small input against it, plant bugs to see them caught, then drop the examples that are
   now covered.
 - **You changed something where order matters**, such as `lifecycle`, `watchdog`, `guard`,
-  `place`, `link`, `home`, starting, stopping or cleanup: use `model-check`. Try every
+  `keeper`, `client`, `runs`, `place`, `link`, `home`, starting, stopping or cleanup: use
+  `model-check`, and change `specs/` with the code it stands for. Try every
   order of events, with a crash at each step.
 
 Load the skills again for each new piece of work: what you remember of them is not enough.

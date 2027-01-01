@@ -80,7 +80,7 @@ It gets this project and the internet, and nothing else of yours.
 - **Home:** each project has a home folder of its own, in `~/.fsb/projects`. It lasts, so
   you sign in to a tool once for each project. What a bad package or skill leaves in one
   does not run in another. The worktrees of a repository share theirs.
-- **Afterwards:** whatever it left running is stopped.
+- **Afterwards:** whatever it left running is stopped, even if fsb is killed.
 
 ### Your own settings
 
@@ -169,6 +169,33 @@ For something stricter:
   adds one, such as `api.anthropic.com`. fsb names what it blocked. On macOS the sandbox
   cannot reach servers of its own then.
 
+### Several commands in one sandbox
+
+Give a run a name, and start more commands in it from other terminals:
+
+    fsb --name app npm run dev
+    fsb --join app                # a terminal beside it
+    fsb --join app npm test
+
+They share the project, the proxy and the temporary folder, and reach each other's servers on
+`localhost`, but with `--only-listed` on macOS. On Linux they also see each other's processes.
+Each `fsb` ends with its own command and has its exit status. **The run ends with its last
+command**, whichever that is, and then whatever any of them left in the background is stopped.
+
+- **The options are the run's.** What a run may do is decided when it starts. `--join` takes that
+  as it is, and is refused if options with it, or in `FSB_OPTIONS`, are not just those that the run
+  was started with. `--own-terminal` is for one command, so it can be given or not. What you have
+  changed in `~/.fsb/options` since is for the next run.
+- **The variables are the command's.** Which ones are passed in is the run's to say. Their values,
+  such as of `TERM`, are from where you run `--join`.
+- Start it in the project of that run. With `--clone` the command starts at the top of the clone.
+- A program in your home folder runs only if the run can read it: start that with `--read`.
+- A name has up to 64 letters, digits, `-`, `_` or `.`. One run at a time can have it.
+
+**Two runs of one project share its home** even with different options. So what a run with few
+limits trusts, such as a shell's settings, can come from one with more. Use the same options for a
+project each time.
+
 ### For programs: what a run would be allowed
 
 `--dry-run` prints a line for each thing: its kind, spaces, and a value that goes on to the end
@@ -238,6 +265,12 @@ repository it puts an empty `.git` folder there during the run, so that none can
 
 - What a kept hook or program of git's config uses in turn is not kept. If a hook runs
   `npm test` or another script of the project, the sandbox can change what that does.
+  With `--join`, what a command leaves in the background goes on after it, and could still read
+  that terminal: close it when fsb ends.
+- On Linux the exit status of a command comes from inside the sandbox, where hostile code could
+  fake it. Killing one `fsb` of several ends its command only if nothing inside keeps that from
+  happening. When the run ends, all of it ends, whatever is inside.
+- On Linux a program cannot find out the name of its terminal, as `tty` does.
 - There are no memory or CPU limits.
 - Your SSH keys and git logins are out of reach, so push from outside.
 - Look at what was written there before you run it outside the sandbox.
@@ -247,13 +280,15 @@ repository it puts an empty `.git` folder there during the run, so that none can
 
 `cli` reads the arguments and `platform` looks at the machine. From those two, `core`
 decides all that a run may do, without touching anything. `backend` holds the run to that,
-with a folder for each system, and `execution` starts it, waits and cleans up.
+with a folder for each system, and `execution` starts it, waits and cleans up. A run is kept by a
+process of its own, so that it can outlast the `fsb` that started it.
 [ARCHITECTURE.md](ARCHITECTURE.md) has the whole design.
 
 ## Tests
 
 `cargo test`, and `tests/linux/run.sh` for Linux from a Mac with Docker. They start real
 sandboxes, each with a made-up home folder, so they do not touch your own `~/.fsb`.
+`specs/run.sh` checks the model of how runs start and end, also in Docker.
 
 ## Releasing
 

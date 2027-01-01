@@ -74,7 +74,14 @@ terminal that fsb is in. So that is refused unless fsb leads the session of that
 no other program is in the session.
 
 The supervisor never trusts what comes from below: not a path, a link, a file's content
-or a request.
+or a request. On Linux that includes the part of fsb inside, which shares the sandbox with the
+commands. What it says has one fixed size, is never waited for, and can only bring about that a
+command counts as ended, or that the run ends. So an exit status from a sandbox can be a lie.
+
+A run that has a name can be joined through a socket in `~/.fsb/runs`. Who can connect there can
+run commands in that sandbox, so the folder is closed to other users, and no sandbox is given a
+folder that it is in, or a path in it: on Linux, to see a socket is to be able to connect to it.
+A join never changes what the run may do. If it asks for other options, it is refused.
 
 ## What happens in a run
 
@@ -88,14 +95,42 @@ or a request.
 | 6. Watch: signals, exit status, later time and memory | `execution/` |
 | 7. Clean up | `execution/`, `backend/` |
 
-Steps 1 to 3 change nothing, and `--dry-run` ends after them. These rules hold for the rest:
+Steps 1 to 3 change nothing, and `--dry-run` ends after them. From step 4 on there are two
+processes outside. The **keeper** has the run: the proxy, the guard, the watchdog and the folders.
+It is in a session of its own, and lasts until the last command in the run has ended. Each `fsb`
+that you run is a **client** of it, also the first: it has one command run, passes signals on,
+copies the terminal, and exits as that command does. If a client is killed its command ends, and
+the others go on. If the keeper is killed, the watchdog ends all of them.
+
+```
+  fsb --name a      fsb --join a        one for each command, in your terminals
+       |                 |
+       +---- keeper -----+              proxy, guard, folders
+                |
+            watchdog                    ends what is left if the keeper is killed
+```
+
+- **macOS:** each client starts its own command, with the profile that the keeper gives it. So
+  each is a sandbox of its own, with the same rules. Before the command becomes hostile it tells
+  the keeper its session and waits for a word. The keeper tells the watchdog first. So there is
+  no moment when a command runs and nobody would end it.
+- **Linux:** the keeper starts one sandbox, with a part of fsb in it that starts each command when
+  the keeper says so. So a command that joins has every restriction of the run, and nothing enters
+  the namespaces from outside. The standard streams go in with the order. A terminal among them is
+  the one that the client made, never yours, but with `--own-terminal`.
+
+The keeper does one thing at a time. So a join either comes before the run ends, and holds it, or
+after, and then it starts nothing. `specs/Keeper.md` has a model of that, with a kill at each step.
+
+These rules hold:
 
 1. If any restriction fails, the command does not start.
 2. What fsb inherited, such as open files, is closed to the command: an open file works
    whatever the rules say.
 3. The watchdog, proxy and guard run before the command does.
 4. Cleanup ends the processes before it touches files, or the command could swap one.
-5. Cleanup works even if fsb is killed: the watchdog ends the processes.
+5. Cleanup works even if fsb is killed: the keeper does it, and if that is killed, the watchdog
+   ends the processes.
 
 ## The shape of the code
 
@@ -105,12 +140,14 @@ Pure code decides, and a thin layer around it acts.
 src/
   main.rs  lib.rs    connects the parts
   git.rs             runs git as you, outside the sandbox
-  foreground.rs      puts a command in front of a terminal, outside or inside the sandbox
+  processes.rs       finds and ends processes
+  wire.rs            what the parts of fsb say to each other over a socket
   cli/               the user's file, FSB_OPTIONS and arguments -> Options
 
   core/              pure: no system calls
     policy.rs        Options, Facts and Policy
     build.rs         Options + Facts -> Policy
+    join.rs          whether a command may join a run
     capabilities.rs  Policy + Capabilities -> what falls short
     program.rs       what a program in the home folder needs
     protected.rs     what must not be changed in a project
@@ -124,7 +161,13 @@ src/
     macos/  linux/   tools and paths, and detection.rs
 
   execution/         supervises a run, outside the sandbox
-    lifecycle.rs     start, wait, clean up
+    client.rs        what the fsb that you run does: one command
+    keeper.rs        has the run for as long as there are commands in it
+    request.rs       what a client asks the keeper for
+    runs.rs          the names of runs, and the sockets to join them
+    lifecycle.rs     prepares a run, and cleans up
+    room.rs          the keeper's end to the part of fsb inside, on Linux
+    foreground.rs    puts a command in front of a terminal
     home.rs          fills a project's home
     folder.rs        files in a folder that the sandbox can write to
     workspace.rs  proxy.rs  terminal.rs  watchdog.rs
@@ -134,14 +177,16 @@ src/
     macos/           seatbelt.rs  profile.rs
     linux/           bubblewrap.rs  guard.rs  place.rs  link.rs  inside.rs
 
-tests/               filesystem.rs  homes.rs  networking.rs  lifecycle.rs  security.rs
+tests/               filesystem.rs  homes.rs  networking.rs  lifecycle.rs  joining.rs
+                     security.rs
+specs/               a model of the keeper: specs/run.sh
 ```
 
 ### Rules
 
 1. `core/` does not import any other part, and does not touch files, processes or the
    network. What it needs to know is in `Facts`.
-2. `#[cfg(target_os)]` stays in `platform/`, `backend/` and `watchdog.rs`.
+2. `#[cfg(target_os)]` stays in `platform/`, `backend/` and `processes.rs`.
 3. `SandboxBackend` is the only trait, as it is the only part with several versions.
 4. Whatever makes something removes it, in its `Drop`. The watchdog covers what must
    happen when fsb itself is killed.
@@ -161,15 +206,16 @@ One interface does not fit each mechanism, and none is made for it. A backend is
 way to hold a run to its policy, and is free to combine what it needs: the one for Linux
 uses bubblewrap, a guard for files, and links to the proxy and to allowed servers together.
 
-On Linux bubblewrap starts first, and the command only inside it. So a part of fsb goes in
-with it (`inside.rs`): it gives the command the terminal, and then becomes the command. If
-bubblewrap had the terminal too, Ctrl-C would end the sandbox instead of reaching the command.
+So a backend has one of two ways to start a command. On macOS `command` gives one that locks
+itself in. On Linux `room` starts bubblewrap with a part of fsb in it (`inside.rs`), which starts
+the commands, each in a session of its own with the terminal that it is given. If bubblewrap had
+the terminal, Ctrl-C would end the sandbox instead of reaching the command.
 
-With `--own-terminal` the command shares a session with fsb, in a group of its own that is in
-front. That changes three things. What is to end is then fsb's own session, which the watchdog
-knows before the command starts. Ctrl-Z can stop the command, and there is no shell to wake it,
-so its parent does that at once. On Linux that parent is the part of fsb inside, which
-stays for it, as fsb outside cannot see the command stop.
+With `--own-terminal` the command gets the terminal that fsb leads the session of. On macOS the
+command is in that session too, in a group of its own that is in front. So when that session is to
+end, fsb itself is left out. Ctrl-Z can stop the command, and there is no shell to wake it, so fsb
+does that at once. On Linux a terminal can be that of one session only, and the command's is
+another: fsb lets go of it first, and takes it back when the command has ended.
 
 ## The types
 
@@ -328,6 +374,8 @@ fsb works after each step.
 8. Done: `--socket`, which lets one Unix socket outside in.
 9. Done: options for every run, in `~/.fsb/options` and `FSB_OPTIONS`. The file is in your home
    folder: in the project, the command could loosen its own sandbox for the next run.
+10. Done: `--own-terminal`, for a program that opens a terminal only for fsb.
+11. Done: a keeper for each run, and `--name` and `--join` to start more commands in one.
 
 A library for other programs may come later. Until then they can run fsb: the README says which
 lines of `--dry-run` they can rely on.
