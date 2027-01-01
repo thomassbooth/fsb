@@ -174,7 +174,9 @@ fn a_terminal_works_as_usual() {
     window.resize(44, 99);
     window.type_in("until stty size | grep '44 99'; do sleep 0.05; done; echo resi\"zed\"\r");
     window.wait_for("resized");
-    window.type_in("echo sta\"rted\"; sleep 60; echo BA\"D\"\r");
+    // By a shell of its own, so that it is in front once it says so, and Ctrl-C is for it. Some
+    // shells go on with what comes after a `;` then.
+    window.type_in("sh -c 'echo sta\"rted\"; sleep 60; :' && echo BA\"D\"\r");
     window.wait_for("started");
     window.type_in("\x03");
     window.type_in("echo aft\"er\"; exit 5\r");

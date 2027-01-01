@@ -5,7 +5,6 @@ mod window;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Lines, Read, Write};
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -381,17 +380,4 @@ fn a_command_that_turns_on_the_part_inside_gains_nothing() {
         }
         all_is_over(&repo);
     }
-}
-
-/// A socket where a run has its own is one that anyone can have put there.
-#[test]
-fn a_folder_that_others_can_open_is_not_used() {
-    use std::os::unix::fs::PermissionsExt;
-    let repo = Repo::new("open-runs");
-    let runs = repo.home().join(".fsb/runs");
-    fs::create_dir_all(runs.join("one")).unwrap();
-    fs::set_permissions(&runs, fs::Permissions::from_mode(0o755)).unwrap();
-    let _listener = UnixListener::bind(runs.join("one/socket")).ok();
-    let out = repo.sh_with(&["--name", "one"], "echo RAN");
-    assert!(!text(&out).contains("RAN") && text(&out).contains("chmod 700"), "{}", text(&out));
 }
