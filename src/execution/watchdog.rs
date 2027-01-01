@@ -5,7 +5,9 @@ use std::os::fd::FromRawFd;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-static CURRENT: AtomicI32 = AtomicI32::new(0);
+/// What to end, and the group in it that signals go to.
+static SESSION: AtomicI32 = AtomicI32::new(0);
+static GROUP: AtomicI32 = AtomicI32::new(0);
 
 /// Tells a small helper process which session is running. When fsb dies, the
 /// pipe closes and the helper ends that session.
@@ -52,12 +54,13 @@ impl Watchdog {
     }
 
     pub fn begin(&self, session: i32) -> io::Result<()> {
-        CURRENT.store(session, Ordering::SeqCst);
+        SESSION.store(session, Ordering::SeqCst);
         (&self.pipe).write_all(&session.to_ne_bytes())
     }
 
     pub fn end(&self) -> io::Result<()> {
-        kill(CURRENT.swap(0, Ordering::SeqCst), &self.marker);
+        GROUP.store(0, Ordering::SeqCst);
+        kill(SESSION.swap(0, Ordering::SeqCst), &self.marker);
         (&self.pipe).write_all(&0i32.to_ne_bytes())
     }
 }
@@ -129,13 +132,27 @@ fn has(pid: i32, marker: &str) -> bool {
         .is_ok_and(|data| data.split(|byte| *byte == 0).any(|text| text == marker.as_bytes()))
 }
 
+/// Whether this process is alone in its session.
+pub fn is_alone() -> bool {
+    let own = std::process::id() as i32;
+    // macOS lists its kernel as 0, which getsid takes for the process that asks.
+    let mut others = processes().into_iter().filter(|pid| *pid > 0 && *pid != own);
+    // SAFETY: getsid takes a plain value.
+    !others.any(|pid| unsafe { libc::getsid(pid) } == own)
+}
+
+/// Says where signals sent to fsb go, until `Watchdog::end`.
+pub fn forward_to(group: i32) {
+    GROUP.store(group, Ordering::SeqCst);
+}
+
 /// Passes signals sent to fsb on to the sandbox.
 pub fn forward_signals() {
     extern "C" fn forward(signal: libc::c_int) {
-        let session = CURRENT.load(Ordering::SeqCst);
-        if session > 0 {
+        let group = GROUP.load(Ordering::SeqCst);
+        if group > 0 {
             // SAFETY: kill is async-signal-safe.
-            unsafe { libc::kill(-session, signal) };
+            unsafe { libc::kill(-group, signal) };
         }
     }
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {

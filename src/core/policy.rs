@@ -12,6 +12,7 @@ pub const OPTIONS_FILE: &str = ".fsb/options";
 pub struct Options {
     pub clone: bool,
     pub only_listed: bool,
+    pub own_terminal: bool,
     pub dry_run: bool,
     pub help: bool,
     pub version: bool,
@@ -127,6 +128,8 @@ pub struct Policy {
     /// The Unix sockets outside that can be connected to.
     pub sockets: Vec<PathBuf>,
     pub env: BTreeMap<OsString, OsString>,
+    /// The command gets the very terminal that fsb is in, not one that fsb made for it.
+    pub own_terminal: bool,
     /// What the user should know: where this allows more than they may expect.
     pub notes: Vec<String>,
 }
@@ -149,6 +152,7 @@ impl Policy {
             network,
             sockets: Vec::new(),
             env: BTreeMap::new(),
+            own_terminal: false,
             notes: Vec::new(),
         }
     }
@@ -272,6 +276,9 @@ impl fmt::Display for Policy {
         // Only the names: a value can be a secret, and this is made to be shown.
         for name in self.env.keys() {
             line("env", &name.to_string_lossy())?;
+        }
+        if self.own_terminal {
+            line("terminal", &"fsb's own. A run is refused if anything else uses that")?;
         }
         for note in &self.notes {
             line("note", note)?;

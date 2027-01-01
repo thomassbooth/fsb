@@ -180,20 +180,31 @@ impl Window {
         Self { app, shell, shown: String::new() }
     }
 
-    /// Starts fsb as a shell in this window would.
+    /// Starts fsb as the first program of this window.
     fn start(&mut self, repo: &Repo, args: &[&str]) -> Child {
-        let stream = || Stdio::from(self.shell.try_clone().unwrap());
         let mut fsb = repo.fsb();
-        fsb.args(args).env("SHELL", "/bin/sh").stdin(stream()).stdout(stream()).stderr(stream());
+        fsb.args(args);
+        self.start_first(fsb)
+    }
+
+    fn start_first(&mut self, mut program: Command) -> Child {
+        let stream = || Stdio::from(self.shell.try_clone().unwrap());
+        program.env("SHELL", "/bin/sh").stdin(stream()).stdout(stream()).stderr(stream());
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
-            fsb.pre_exec(|| {
+            program.pre_exec(|| {
                 libc::setsid();
                 libc::ioctl(0, libc::TIOCSCTTY as _, 0);
                 Ok(())
             });
         }
-        fsb.spawn().unwrap()
+        program.spawn().unwrap()
+    }
+
+    /// The process that leads the group in front, as a terminal app asks for it.
+    fn in_front(&self) -> i32 {
+        // SAFETY: an open descriptor.
+        unsafe { libc::tcgetpgrp(self.app.as_raw_fd()) }
     }
 
     fn resize(&self, rows: u16, columns: u16) {
@@ -282,11 +293,19 @@ fn a_terminal_works_as_usual() {
 /// The window closes, or fsb is killed: nothing may go on in the sandbox.
 #[test]
 fn what_runs_in_a_terminal_ends_with_it() {
-    for closes in [true, false] {
-        let repo = Repo::new(if closes { "closed" } else { "killed-window" });
+    for (name, closes, args) in [
+        ("closed", true, &[][..]),
+        ("killed-window", false, &[]),
+        ("closed-own", true, &["--own-terminal"]),
+        ("killed-own", false, &["--own-terminal"]),
+    ] {
+        let repo = Repo::new(name);
         let mut window = Window::open();
-        let mut child = window.start(&repo, &[]);
+        let mut child = window.start(&repo, args);
         window.wait_for("To leave it: exit");
+        if !closes {
+            window.type_in("trap '' HUP\r"); // which comes from the terminal, not from fsb
+        }
         window.type_in("echo sta\"rted\"; while :; do echo >> beat; sleep 0.02; done\r");
         window.wait_for("started");
         if closes {
@@ -305,7 +324,7 @@ fn what_runs_in_a_terminal_ends_with_it() {
         }
         let _ = child.kill();
         let _ = child.wait();
-        assert!(ended, "it goes on, though the window closed: {closes}");
+        assert!(ended, "it goes on: {name}");
     }
 }
 
@@ -324,5 +343,95 @@ fn a_command_decides_what_ctrl_c_does() {
         let status = window.wait_for_end(&mut child);
         assert_eq!(status.code(), Some(7), "{options:?} {}", window.shown);
         assert!(window.shown.contains("caught"), "{options:?} {}", window.shown);
+    }
+}
+
+/// What a terminal app finds out about the program in front: its arguments and its folder.
+fn look_at(pid: i32) -> (String, PathBuf) {
+    let pid = pid.to_string();
+    let run = |program: &str, args: &[&str]| {
+        String::from_utf8(Command::new(program).args(args).output().unwrap().stdout).unwrap()
+    };
+    let folder = if cfg!(target_os = "linux") {
+        fs::read_link(format!("/proc/{pid}/cwd")).unwrap()
+    } else {
+        let shown = run("/usr/sbin/lsof", &["-a", "-p", &pid, "-d", "cwd", "-Fn"]);
+        shown.lines().find_map(|line| line.strip_prefix('n')).unwrap().into()
+    };
+    (run("ps", &["-o", "args=", "-p", &pid]), folder)
+}
+
+#[test]
+fn a_command_can_have_the_terminal_that_fsb_is_in() {
+    let repo = Repo::new("own");
+    let script = "trap 'echo caught; stty size; exit 7' INT; stty raw -echo isig; echo ready; \
+                  while :; do sleep 0.05; done";
+    let mut window = Window::open();
+    window.resize(33, 101);
+    let mut child = window.start(&repo, &["--own-terminal", "--", "sh", "-c", script]);
+    window.wait_for("ready");
+    let (program, folder) = look_at(window.in_front());
+    assert!(program.contains("trap") && !program.contains("fsb"), "{program}");
+    assert_eq!(folder, repo.0);
+    window.resize(44, 99);
+    // Ctrl-Z first: there is no shell that could wake it again, so it must go on.
+    window.type_in("\x1a\x03");
+    let status = window.wait_for_end(&mut child);
+    assert_eq!(status.code(), Some(7), "{}", window.shown);
+    assert!(window.shown.contains("caught"), "{}", window.shown);
+    assert!(window.shown.contains("44 99"), "{}", window.shown);
+}
+
+/// A shell moves its commands to the front and back, which needs the same of fsb.
+#[test]
+fn a_shell_works_as_usual_in_the_terminal_that_fsb_is_in() {
+    let repo = Repo::new("own-shell");
+    let mut window = Window::open();
+    let mut child = window.start(&repo, &["--own-terminal"]);
+    window.wait_for("$ ");
+    let shell = window.in_front();
+    window.type_in("echo sta\"rted\"; sleep 60\r");
+    window.wait_for("started");
+    // Before that, Ctrl-C is for the shell, which goes on to the next command.
+    let start = Instant::now();
+    while window.in_front() == shell {
+        assert!(start.elapsed() < LIMIT, "the shell did not put its command in front");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    window.type_in("\x03");
+    // Without what fsb gave it, this can be found only by its session.
+    window.type_in("env -i sh -c 'while :; do echo >> beat; sleep 0.02; done' &\r");
+    window.type_in("until [ -s beat ]; do sleep 0.02; done; echo aft\"er\"; exit 5\r");
+    window.wait_for("after");
+    let status = window.wait_for_end(&mut child);
+    assert_eq!(status.code(), Some(5), "{}", window.shown);
+    let length = || fs::metadata(repo.0.join("beat")).unwrap().len();
+    let before = length();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(length(), before, "what it left running goes on");
+}
+
+/// With the terminal of another program, the command could type into that.
+#[test]
+fn a_terminal_that_another_program_uses_is_not_handed_over() {
+    let fsb = env!("CARGO_BIN_EXE_fsb");
+    let run = "--own-terminal -- touch ran";
+    let away = format!(
+        "import os\nif os.fork() == 0:\n os.setsid()\n os.execv(\"{fsb}\", \"fsb {run}\".split())\nos.wait()"
+    );
+    for (name, script, why) in [
+        ("typed", format!("{fsb} {run}; echo code=$?"), "does not lead"),
+        ("beside", format!("sleep 60 & exec {fsb} {run}"), "another program runs"),
+        ("elsewhere", format!("python3 -c '{away}'"), "does not lead"),
+        ("none", format!("exec {fsb} {run} </dev/null 2>&1 >/dev/null | cat"), "in none"),
+    ] {
+        let repo = Repo::new(&format!("refused-{name}"));
+        let mut window = Window::open();
+        let mut shell = Command::new("sh");
+        shell.args(["-c", &script]).current_dir(&repo.0).env("HOME", repo.home());
+        let mut child = window.start_first(shell);
+        window.wait_for(why);
+        window.wait_for_end(&mut child);
+        assert!(!repo.0.join("ran").exists(), "{name}: {}", window.shown);
     }
 }

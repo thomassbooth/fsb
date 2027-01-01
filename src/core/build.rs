@@ -110,6 +110,7 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
         network: network(options, facts),
         sockets,
         env,
+        own_terminal: options.own_terminal,
         notes,
     })
 }

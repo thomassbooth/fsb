@@ -4,6 +4,7 @@ mod backend;
 mod cli;
 mod core;
 mod execution;
+mod foreground;
 mod git;
 mod platform;
 
@@ -14,7 +15,7 @@ use std::process::ExitCode;
 
 use backend::Backend;
 use core::{Options, Result};
-use execution::RunDir;
+use execution::{OwnTerminal, RunDir};
 
 /// The whole program. It is no library for others yet: it forks, and handles the signals
 /// of its process.
@@ -51,6 +52,9 @@ fn run() -> Result<ExitCode> {
             return Err(format!("{} is not UTF-8", cli::VARIABLE).into());
         }
     };
+    // Before fsb starts anything, which would be in the same terminal.
+    let claims = options.own_terminal && !options.dry_run;
+    let terminal = claims.then(OwnTerminal::claim).transpose()?;
     let facts = platform::discover(&options)?;
     let (id, cache) = (random_id()?, platform::cache_dir(&facts.home));
     let repo = facts.git.as_ref().map(|git| git.root.as_path());
@@ -67,7 +71,7 @@ fn run() -> Result<ExitCode> {
     for why in shortfalls.weaker {
         eprintln!("fsb: less protected: {why}");
     }
-    execution::supervise::<Backend>(id, dir, policy)
+    execution::supervise::<Backend>(id, dir, policy, terminal)
 }
 
 fn random_id() -> Result<String> {

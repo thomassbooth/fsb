@@ -31,6 +31,8 @@ FSB_OPTIONS can hold more in the same way, but only to allow less, or what that 
   --env NAME       pass the environment variable NAME in
   --local [PORT]   also allow connecting to the server on PORT of this machine, such as
                    a local model, or without PORT to all that run now
+  --own-terminal   hand fsb's own terminal to COMMAND, for a program that opens a terminal
+                   only to run fsb in it. Refused in a shell, which COMMAND could type into
   --dry-run        show what would be allowed, without running it
   --version        show the version
   --help           show this
@@ -58,6 +60,7 @@ fn option(
     let switch = match flag {
         "--clone" => Some(&mut options.clone),
         "--only-listed" => Some(&mut options.only_listed),
+        "--own-terminal" => Some(&mut options.own_terminal),
         "--dry-run" => Some(&mut options.dry_run),
         "--version" => Some(&mut options.version),
         "--help" => Some(&mut options.help),
@@ -146,6 +149,7 @@ pub fn environment(mut options: Options, text: &str) -> Result<Options> {
         let Options {
             clone,
             only_listed: lists,
+            own_terminal,
             dry_run,
             help,
             version,
@@ -158,7 +162,8 @@ pub fn environment(mut options: Options, text: &str) -> Result<Options> {
             environment: _,
             command: _,
         } = added;
-        if dry_run
+        if own_terminal
+            || dry_run
             || help
             || version
             || local_servers != LocalServers::default()
@@ -367,6 +372,7 @@ mod tests {
             "--read /home/me",
             "--local",
             "--local 80",
+            "--own-terminal",
             "--dry-run",
             "--version",
             "--help",
@@ -422,6 +428,7 @@ mod tests {
                         assert_eq!(with.files, without.files, "{case}");
                     }
                     assert_eq!(with.command, without.command, "{case}");
+                    assert_eq!(with.own_terminal, without.own_terminal, "{case}");
                     assert_eq!(options.dry_run, own.dry_run, "{case}");
                 }
             }

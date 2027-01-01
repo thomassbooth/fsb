@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::guard::Guard;
+use super::inside;
 use super::link::Link;
 use crate::backend::{Run, SandboxBackend};
 use crate::core::{Access, Policy, Result};
@@ -65,6 +66,7 @@ impl SandboxBackend for Bubblewrap {
         sandboxed.arg("--ro-bind").args([&self.link.folder, &self.link.folder]);
         // Or what is written elsewhere would just vanish.
         sandboxed.args(["--remount-ro", "/", "--", INSIDE]).arg(&self.link.folder);
+        sandboxed.arg(if policy.own_terminal { inside::SHARED } else { inside::ALONE });
         sandboxed.args(self.link.ports.iter().map(u16::to_string)).arg("--");
         sandboxed.args(command);
         Ok(sandboxed)
