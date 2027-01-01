@@ -54,6 +54,7 @@ fn here_keeps_what_git_runs() {
         ".envrc",
         ".vscode",
         "hooks/pre-commit",
+        "old",
     ] {
         assert!(!repo.0.join(made).exists(), "{made}: {}", text(&out));
     }

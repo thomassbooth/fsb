@@ -196,24 +196,25 @@ mod tests {
         let paths = ["a", "b", "a/c", "b/c", "a/d", "b/../a", "a/../b", "./a//c", "A", "a/C"];
         let (mut led, mut linked) = (0, 0);
         for (a, b) in kinds.iter().flat_map(|a| kinds.iter().map(move |b| (*a, *b))) {
-            for path in paths {
-                fs::create_dir(&root).unwrap();
-                for (name, kind) in [("a", a), ("b", b)] {
-                    let at = root.join(name);
-                    match kind {
-                        "missing" => {}
-                        "file" => fs::write(at, "").unwrap(),
-                        "folder" => {
-                            fs::create_dir(&at).unwrap();
-                            fs::write(at.join("c"), "").unwrap();
-                        }
-                        target => symlink(target, at).unwrap(),
+            fs::create_dir(&root).unwrap();
+            for (name, kind) in [("a", a), ("b", b)] {
+                let at = root.join(name);
+                match kind {
+                    "missing" => {}
+                    "file" => fs::write(at, "").unwrap(),
+                    "folder" => {
+                        fs::create_dir(&at).unwrap();
+                        fs::write(at.join("c"), "").unwrap();
                     }
+                    target => symlink(target, at).unwrap(),
                 }
+            }
+            for path in paths {
                 let case = format!("{path} where a is {a} and b is {b}");
                 let found = places(&root.join(path));
+                let was_missing = fs::metadata(root.join(path)).is_err();
                 // Made now if it was missing, as the sandbox would.
-                let _ = fs::OpenOptions::new().append(true).create(true).open(root.join(path));
+                let opened = fs::OpenOptions::new().append(true).create(true).open(root.join(path));
                 if let Ok(real) = root.join(path).canonicalize() {
                     let found = found.unwrap();
                     let (last, links) = found.split_last().unwrap();
@@ -232,9 +233,12 @@ mod tests {
                         linked += usize::from(needed);
                     }
                     led += 1;
+                    if was_missing && opened.is_ok() {
+                        fs::remove_file(real).unwrap();
+                    }
                 }
-                fs::remove_dir_all(&root).unwrap();
             }
+            fs::remove_dir_all(&root).unwrap();
         }
         fs::remove_dir_all(&top).unwrap();
         assert!(led > 150 && linked > 30, "{led} {linked}");
