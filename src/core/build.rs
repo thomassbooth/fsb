@@ -1,11 +1,11 @@
 //! Decides what a run may do.
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::{
     Access, Facts, Followed, LocalServers, Network, OPTIONS_FILE, Options, Policy, Result, Sites,
-    Workspace, one_line, protected,
+    Workspace, join, one_line, protected,
 };
 
 const DOMAINS: &[&str] = &[
@@ -63,9 +63,7 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
         }
     }
 
-    // By its path, so that what the shell would find is what runs.
-    let arguments = options.command.iter().skip(1).cloned();
-    let command = [facts.program.clone().into()].into_iter().chain(arguments).collect();
+    let command = command(options, facts);
     let mut notes = Vec::new();
     if options.command.is_empty() {
         let root = workspace.root().display();
@@ -97,7 +95,8 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
             path.display()
         ));
     }
-    let env = env(options, facts, &home, &temp, &workspace);
+    join::keep_out_of(&facts.runs, &files)?;
+    let (env, passed) = env(options, facts, &home, &temp, &workspace);
     let system = facts.system.clone();
     Ok(Policy {
         command,
@@ -113,9 +112,16 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
         network: network(options, facts),
         sockets,
         env,
+        passed,
         own_terminal: options.own_terminal,
         notes,
     })
+}
+
+/// By its path, so that what the shell would find is what runs.
+pub fn command(options: &Options, facts: &Facts) -> Vec<OsString> {
+    let arguments = options.command.iter().skip(1).cloned();
+    [facts.program.clone().into()].into_iter().chain(arguments).collect()
 }
 
 /// What has a home of its own. Worktrees of a repository share its git folder, so they can
@@ -171,6 +177,13 @@ fn sockets(options: &Options, facts: &Facts, written: &[PathBuf]) -> Result<Vec<
                  one that is somewhere else",
                 path.display(),
                 folder.display()
+            )
+            .into());
+        }
+        if socket.path.starts_with(&facts.runs) {
+            return Err(format!(
+                "--socket {}: that lets others join a run, so it would lead out of this one",
+                socket.path.display()
             )
             .into());
         }
@@ -238,15 +251,24 @@ fn env(
     home: &Path,
     temp: &Path,
     workspace: &Workspace,
-) -> BTreeMap<OsString, OsString> {
+) -> (BTreeMap<OsString, OsString>, BTreeSet<OsString>) {
     let mut env = BTreeMap::new();
+    let mut passed: BTreeSet<OsString> = PASSED_ENV
+        .iter()
+        .copied()
+        .chain(options.env.iter().map(String::as_str))
+        .map(Into::into)
+        .collect();
     for name in PASSED_ENV.iter().copied().chain(options.env.iter().map(String::as_str)) {
-        if let Some((name, value)) = facts.env.get_key_value(name.as_ref() as &std::ffi::OsStr) {
+        if let Some((name, value)) = facts.env.get_key_value(name.as_ref() as &OsStr) {
             env.insert(name.clone(), value.clone());
         }
     }
     // After those, as a variable that is passed in must not replace any of these.
-    let mut set = |name: &str, value: OsString| env.insert(name.into(), value);
+    let mut set = |name: &str, value: OsString| {
+        passed.remove(OsStr::new(name));
+        env.insert(name.into(), value);
+    };
     set("HOME", home.into());
     set("TMPDIR", temp.into());
     // Claude Code does not go by TMPDIR, and /tmp is shut.
@@ -271,7 +293,7 @@ fn env(
             }
         }
     }
-    env
+    (env, passed)
 }
 
 #[cfg(test)]
@@ -288,6 +310,7 @@ mod tests {
             home: "/home/me".into(),
             start: "/home/me/app/src".into(),
             program: "/usr/bin/tool".into(),
+            runs: "/home/me/.fsb/runs".into(),
             git: Some(Git {
                 root: "/home/me/app".into(),
                 dir: "/home/me/app/.git".into(),

@@ -30,18 +30,29 @@ impl RunDir {
         &self.path
     }
 
+    /// Leaves it to another process, which has this too.
+    pub fn leave(mut self) {
+        self.keep = true;
+    }
+
     pub fn keep(&mut self) {
         self.keep = true;
+    }
+
+    /// Removes it, if it is not to be kept. Returns what went wrong.
+    pub fn remove(&mut self) -> Option<String> {
+        if std::mem::replace(&mut self.keep, true) {
+            return None;
+        }
+        let error = fs::remove_dir_all(&self.path).err()?;
+        Some(format!("could not delete {}: {error}", self.path.display()))
     }
 }
 
 impl Drop for RunDir {
     fn drop(&mut self) {
-        if self.keep {
-            return;
-        }
-        if let Err(error) = fs::remove_dir_all(&self.path) {
-            eprintln!("fsb: could not delete {}: {error}", self.path.display());
+        if let Some(error) = self.remove() {
+            eprintln!("fsb: {error}");
         }
     }
 }

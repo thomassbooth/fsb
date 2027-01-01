@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::RawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -46,8 +47,9 @@ fn connect(port: u16) -> io::Result<TcpStream> {
     TcpStream::connect(&addresses[..])
 }
 
-/// The end inside: listens on the same ports, in a process of its own.
-pub fn listen(folder: &Path, ports: &[u16]) -> Result<()> {
+/// The end inside: listens on the same ports, in a process of its own. That closes `others`,
+/// which is open here.
+pub fn listen(folder: &Path, ports: &[u16], others: RawFd) -> Result<()> {
     let mut listeners = Vec::new();
     for port in ports {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, *port))
@@ -61,7 +63,7 @@ pub fn listen(folder: &Path, ports: &[u16]) -> Result<()> {
             // SAFETY: it needs none of these, and holding them would keep pipes from ending.
             unsafe {
                 libc::setsid();
-                for fd in 0..3 {
+                for fd in [0, 1, 2, others] {
                     libc::close(fd);
                 }
             }

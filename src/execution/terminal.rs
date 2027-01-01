@@ -15,9 +15,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::Duration;
 
-use super::watchdog;
+use super::foreground;
 use crate::core::Result;
-use crate::foreground;
+use crate::processes;
 
 static MASTER: AtomicI32 = AtomicI32::new(-1);
 
@@ -129,6 +129,8 @@ pub struct OwnTerminal {
     pub fd: i32,
     pub path: PathBuf,
     saved: libc::termios,
+    /// It is no longer the terminal of fsb's session.
+    is_gone: bool,
 }
 
 impl OwnTerminal {
@@ -150,7 +152,7 @@ impl OwnTerminal {
                  the option out, or start fsb as the first program of a new terminal"
                 .into());
         }
-        if !watchdog::is_alone() {
+        if !processes::is_alone() {
             return Err("--own-terminal is refused: another program runs in this terminal, \
                  which the command could type into, and so get out of the sandbox. Leave the \
                  option out, or start nothing else there before fsb"
@@ -168,7 +170,32 @@ impl OwnTerminal {
             }
             (CStr::from_ptr(name.as_ptr()), mode.assume_init())
         };
-        Ok(Self { fd, path: PathBuf::from(OsStr::from_bytes(name.to_bytes())), saved })
+        Ok(Self {
+            fd,
+            path: PathBuf::from(OsStr::from_bytes(name.to_bytes())),
+            saved,
+            is_gone: false,
+        })
+    }
+}
+
+impl OwnTerminal {
+    /// Lets another session have it, as it can be that of one only. What is typed and Ctrl-C
+    /// then go to that one.
+    pub fn let_go(&mut self) -> io::Result<()> {
+        // SAFETY: these calls take plain values.
+        unsafe {
+            // Who leads the session is told that the terminal has gone.
+            let usual = libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            let result = match libc::ioctl(self.fd, libc::TIOCNOTTY as _) {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            };
+            libc::signal(libc::SIGHUP, usual);
+            result?;
+        }
+        self.is_gone = true;
+        Ok(())
     }
 }
 
@@ -176,6 +203,10 @@ impl Drop for OwnTerminal {
     /// Puts fsb in front again, for what it has to say at the end. Nothing is left to do
     /// where that fails: the terminal was closed.
     fn drop(&mut self) {
+        if self.is_gone {
+            // SAFETY: takes plain values. It can be had again once the command has ended.
+            unsafe { libc::ioctl(self.fd, libc::TIOCSCTTY as _, 0) };
+        }
         let _ = foreground::give(self.fd, std::process::id() as i32);
         // SAFETY: saved came from tcgetattr.
         unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, &self.saved) };

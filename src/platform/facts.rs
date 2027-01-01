@@ -36,6 +36,12 @@ fn options_place(home: &Path) -> Result<Followed> {
     })
 }
 
+/// Where the sockets are on which runs let others join. It may not be there yet.
+pub fn runs(home: &Path) -> PathBuf {
+    let own = home.join(".fsb");
+    fs::canonicalize(&own).unwrap_or(own).join("runs")
+}
+
 pub fn discover(options: &Options) -> Result<Facts> {
     let home = home()?;
     let path = env::var_os("PATH").unwrap_or_default();
@@ -95,6 +101,7 @@ pub fn discover(options: &Options) -> Result<Facts> {
         sockets,
         environment_sockets,
         options: options_place(&home)?,
+        runs: runs(&home),
         rustup: Some(home.join(".rustup")).filter(|path| path.is_dir()),
         shell,
         env: env::vars_os().collect(),

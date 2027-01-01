@@ -1,12 +1,13 @@
 //! macOS: Seatbelt, which the kernel applies to a process and all it starts.
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs;
+use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::profile::profile;
-use crate::backend::{Run, SandboxBackend};
+use crate::backend::{Place, Run, SandboxBackend};
 use crate::core::{Policy, Result};
 
 pub struct Seatbelt {
@@ -15,6 +16,8 @@ pub struct Seatbelt {
 }
 
 impl SandboxBackend for Seatbelt {
+    const HAS_ROOM: bool = false;
+
     fn open(_: &Policy, run: &Run) -> Result<Self> {
         Ok(Self { env: add_certificates(run.dir)?, proxy_port: run.proxy_port })
     }
@@ -23,13 +26,16 @@ impl SandboxBackend for Seatbelt {
         &self.env
     }
 
-    fn command(
-        &self,
-        policy: &Policy,
-        terminal: Option<&Path>,
-        command: &[OsString],
-    ) -> Result<Command> {
-        let profile = profile(policy, terminal, &redirected(), self.proxy_port);
+    fn streams() -> Vec<PathBuf> {
+        redirected()
+    }
+
+    fn room(&self, _: &Policy, _: RawFd) -> Result<Command> {
+        Err("on macOS each command locks itself in".into())
+    }
+
+    fn command(&self, policy: &Policy, place: &Place, command: &[OsString]) -> Result<Command> {
+        let profile = profile(policy, place.terminal.as_deref(), &place.streams, self.proxy_port);
         let mut sandboxed = Command::new("/usr/bin/sandbox-exec");
         sandboxed.arg("-p").arg(profile).arg("--").args(command);
         Ok(sandboxed)

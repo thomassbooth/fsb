@@ -5,13 +5,15 @@ mod build;
 mod capabilities;
 mod error;
 pub mod gitconfig;
+mod join;
 mod policy;
 pub mod program;
 mod protected;
 
-pub use build::{build, project_name};
+pub use build::{build, command, project_name};
 pub use capabilities::{Capabilities, Support, compare};
 pub use error::Result;
+pub use join::{Joining, admit, asked};
 #[cfg(test)]
 pub use policy::May;
 pub use policy::{

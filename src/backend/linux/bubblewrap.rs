@@ -4,13 +4,13 @@ use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::guard::Guard;
-use super::inside;
 use super::link::Link;
-use crate::backend::{Run, SandboxBackend};
+use crate::backend::{Place, Run, SandboxBackend};
 use crate::core::{Access, Policy, Result};
 
 /// Where the sandbox has fsb itself, for its part inside.
@@ -22,7 +22,7 @@ pub struct Bubblewrap {
 }
 
 impl SandboxBackend for Bubblewrap {
-    const TAKES_TERMINAL: bool = true;
+    const HAS_ROOM: bool = true;
 
     fn open(policy: &Policy, run: &Run) -> Result<Self> {
         let ports = [&[run.proxy_port], &policy.network.servers[..]].concat();
@@ -33,7 +33,15 @@ impl SandboxBackend for Bubblewrap {
         &[]
     }
 
-    fn command(&self, policy: &Policy, _: Option<&Path>, command: &[OsString]) -> Result<Command> {
+    fn streams() -> Vec<PathBuf> {
+        Vec::new() // an open file can be looked at, wherever it is
+    }
+
+    fn command(&self, _: &Policy, _: &Place, _: &[OsString]) -> Result<Command> {
+        Err("on Linux the part of fsb inside starts each command".into())
+    }
+
+    fn room(&self, policy: &Policy, orders: RawFd) -> Result<Command> {
         let mut mounts = Mounts::default();
         for path in &policy.system {
             mounts.read(path);
@@ -66,9 +74,7 @@ impl SandboxBackend for Bubblewrap {
         sandboxed.arg("--ro-bind").args([&self.link.folder, &self.link.folder]);
         // Or what is written elsewhere would just vanish.
         sandboxed.args(["--remount-ro", "/", "--", INSIDE]).arg(&self.link.folder);
-        sandboxed.arg(if policy.own_terminal { inside::SHARED } else { inside::ALONE });
-        sandboxed.args(self.link.ports.iter().map(u16::to_string)).arg("--");
-        sandboxed.args(command);
+        sandboxed.arg(orders.to_string()).args(self.link.ports.iter().map(u16::to_string));
         Ok(sandboxed)
     }
 

@@ -1,5 +1,5 @@
 //! What was asked for, what is true, and what a run may do.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,10 @@ pub struct Options {
     pub dry_run: bool,
     pub help: bool,
     pub version: bool,
+    /// What others can join the run by.
+    pub name: Option<String>,
+    /// The run in which the command is to start, instead of in one of its own.
+    pub join: Option<String>,
     pub local_servers: LocalServers,
     /// Domains to allow beside the usual ones.
     pub domains: Vec<String>,
@@ -27,6 +31,21 @@ pub struct Options {
     pub environment: Environment,
     /// Empty for a terminal.
     pub command: Vec<OsString>,
+}
+
+impl Options {
+    /// Whether any of them decides what a run may do. The others are about one command.
+    pub fn chooses(&self) -> bool {
+        let others = Self {
+            own_terminal: self.own_terminal,
+            dry_run: self.dry_run,
+            name: self.name.clone(),
+            join: self.join.clone(),
+            command: self.command.clone(),
+            ..Default::default()
+        };
+        *self != others
+    }
 }
 
 /// What allows more, and can still be added by the environment.
@@ -70,6 +89,8 @@ pub struct Facts {
     pub environment_sockets: Vec<Followed>,
     /// Where the user's options are, or would be.
     pub options: Followed,
+    /// Where the sockets are on which runs let others join, with links followed.
+    pub runs: PathBuf,
     pub rustup: Option<PathBuf>,
     pub shell: PathBuf,
     pub env: BTreeMap<OsString, OsString>,
@@ -129,6 +150,9 @@ pub struct Policy {
     /// The Unix sockets outside that can be connected to.
     pub sockets: Vec<PathBuf>,
     pub env: BTreeMap<OsString, OsString>,
+    /// Those of it whose value comes from outside, whether or not they have one. Each command
+    /// in the run gets what its own fsb has there.
+    pub passed: BTreeSet<OsString>,
     /// The command gets the very terminal that fsb is in, not one that fsb made for it.
     pub own_terminal: bool,
     /// What the user should know: where this allows more than they may expect.
@@ -153,6 +177,7 @@ impl Policy {
             network,
             sockets: Vec::new(),
             env: BTreeMap::new(),
+            passed: BTreeSet::new(),
             own_terminal: false,
             notes: Vec::new(),
         }

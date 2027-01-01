@@ -33,6 +33,9 @@ FSB_OPTIONS can hold more in the same way, but only to allow less, or what that 
                    a local model, or without PORT to all that run now
   --own-terminal   hand fsb's own terminal to COMMAND, for a program that opens a terminal
                    only to run fsb in it. Refused in a shell, which COMMAND could type into
+  --name NAME      give this run a name, by which others can join it
+  --join NAME      run COMMAND in the run of that name, which has to be up, with the options
+                   that it has. It ends with the last command in it
   --dry-run        show what would be allowed, without running it
   --version        show the version
   --help           show this
@@ -48,7 +51,30 @@ pub fn parse(args: impl Iterator<Item = OsString>, mut options: Options) -> Resu
         option(&mut options, &flag.to_string_lossy(), &mut args)?;
     }
     options.command = args.collect();
+    if options.join.is_some() && options.name.is_some() {
+        return Err("--join takes the name of a run that is up, so --name cannot be with it".into());
+    }
+    if options.join.is_some() && options.dry_run {
+        return Err(
+            "--dry-run shows what a new run would be allowed, so it cannot be with --join".into()
+        );
+    }
     Ok(options)
+}
+
+/// A name that can be that of a folder on any system, and no option or hidden file.
+fn run_name(name: String) -> Result<String> {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+    if name.len() > 64
+        || !name.bytes().all(plain)
+        || name.starts_with(['-', '.'])
+        || name.is_empty()
+    {
+        return Err("the name of a run has up to 64 letters, digits, - _ or ., and begins with a \
+                    letter, a digit or _"
+            .into());
+    }
+    Ok(name)
 }
 
 /// Adds one option, with its value if it takes one.
@@ -79,7 +105,7 @@ fn option(
         }
         return Ok(());
     }
-    if !["--allow", "--read", "--socket", "--env"].contains(&flag) {
+    if !["--allow", "--read", "--socket", "--env", "--name", "--join"].contains(&flag) {
         return Err(format!("unknown option {flag}. fsb --help shows them all").into());
     }
     let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -91,6 +117,8 @@ fn option(
         }
         "--read" => options.reads.push(value.into()),
         "--socket" => options.sockets.push(value.into()),
+        "--name" => options.name = Some(run_name(value)?),
+        "--join" => options.join = Some(run_name(value)?),
         _ => options.env.push(value),
     }
     Ok(())
@@ -107,8 +135,11 @@ pub fn file(text: &str, home: &Path) -> Result<Options> {
         };
         added.map_err(|error| format!("~/{OPTIONS_FILE}, line {number}: {error}"))?;
     }
-    if options.help || options.version {
-        return Err(format!("~/{OPTIONS_FILE}: --help and --version cannot be in it").into());
+    if options.help || options.version || options.name.is_some() || options.join.is_some() {
+        return Err(format!(
+            "~/{OPTIONS_FILE}: --help, --version, --name and --join cannot be in it"
+        )
+        .into());
     }
     let paths = options.reads.iter_mut().chain(&mut options.sockets);
     for path in paths.chain(&mut options.may.sockets) {
@@ -153,6 +184,8 @@ pub fn environment(mut options: Options, text: &str) -> Result<Options> {
             dry_run,
             help,
             version,
+            name,
+            join,
             local_servers,
             domains,
             reads,
@@ -166,6 +199,8 @@ pub fn environment(mut options: Options, text: &str) -> Result<Options> {
             || dry_run
             || help
             || version
+            || name.is_some()
+            || join.is_some()
             || local_servers != LocalServers::default()
             || !reads.is_empty()
         {
@@ -308,6 +343,7 @@ mod tests {
             home: "/home/me".into(),
             start: "/app".into(),
             program: "/bin/sh".into(),
+            runs: "/home/me/.fsb/runs".into(),
             git: Some(Git {
                 root: "/app".into(),
                 dir: "/app/.git".into(),
@@ -373,6 +409,8 @@ mod tests {
             "--local",
             "--local 80",
             "--own-terminal",
+            "--name a",
+            "--join a",
             "--dry-run",
             "--version",
             "--help",
@@ -430,6 +468,7 @@ mod tests {
                     assert_eq!(with.command, without.command, "{case}");
                     assert_eq!(with.own_terminal, without.own_terminal, "{case}");
                     assert_eq!(options.dry_run, own.dry_run, "{case}");
+                    assert_eq!((&options.name, &options.join), (&None, &None), "{case}");
                 }
             }
         }
@@ -477,6 +516,9 @@ mod tests {
             "may may --env A",
             "--help",
             "--version",
+            "--name a",
+            "--join a",
+            "may --name a",
         ] {
             assert!(file(wrong).is_err(), "{wrong}");
         }

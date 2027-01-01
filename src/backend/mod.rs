@@ -1,7 +1,8 @@
 //! Holds a run to its policy, with a part for each system.
 use std::convert::Infallible;
 use std::ffi::OsString;
-use std::path::Path;
+use std::os::fd::RawFd;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::core::{Policy, Result};
@@ -30,13 +31,20 @@ pub struct Run<'a> {
     pub proxy_port: u16,
 }
 
+/// What a command is in that only its own fsb can tell.
+#[derive(Debug, Default, PartialEq)]
+pub struct Place {
+    pub terminal: Option<PathBuf>,
+    /// The files that its standard streams go to.
+    pub streams: Vec<PathBuf>,
+}
+
 /// A way to hold programs to a policy that this machine can enforce: `core::compare` has
-/// seen to that. What it makes outside the sandbox goes when it is
-/// dropped.
+/// seen to that. What it makes outside the sandbox goes when it is dropped.
 pub trait SandboxBackend: Sized {
-    /// Whether the command takes the terminal once it is inside, as what starts first is
-    /// another program. Else it is given the terminal as it starts.
-    const TAKES_TERMINAL: bool = false;
+    /// Whether a run is one sandbox, in which a part of fsb starts each command: see `room`.
+    /// Else each command locks itself in, in the same way: see `command`.
+    const HAS_ROOM: bool;
 
     /// Makes what has to be there before anything runs in the sandbox.
     fn open(policy: &Policy, run: &Run) -> Result<Self>;
@@ -44,14 +52,17 @@ pub trait SandboxBackend: Sized {
     /// Variables about what was made.
     fn env(&self) -> &[(&'static str, OsString)];
 
+    /// The files that the standard streams of this process go to, if a command has to be let
+    /// look at them.
+    fn streams() -> Vec<PathBuf>;
+
+    /// Starts the sandbox, with the part of fsb inside. That gets its orders at a descriptor,
+    /// which has to stay open.
+    fn room(&self, policy: &Policy, orders: RawFd) -> Result<Command>;
+
     /// A command that locks itself in, and only then becomes the one it is given. If it
     /// cannot lock itself in, it ends.
-    fn command(
-        &self,
-        policy: &Policy,
-        terminal: Option<&Path>,
-        command: &[OsString],
-    ) -> Result<Command>;
+    fn command(&self, policy: &Policy, place: &Place, command: &[OsString]) -> Result<Command>;
 
     /// For when all in the sandbox has ended. Returns what the user should know.
     fn finish(&mut self) -> Vec<String>;
