@@ -86,6 +86,7 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
         files,
         network: network(options, facts),
         env,
+        own_terminal: options.own_terminal,
         notes,
     })
 }

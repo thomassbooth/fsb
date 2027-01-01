@@ -4,16 +4,24 @@ use std::fs;
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, ExitCode, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Output, Stdio};
 
 use super::home;
 use super::proxy;
-use super::terminal::Terminal;
+use super::terminal::{OwnTerminal, Terminal};
 use super::watchdog::{self, Watchdog};
 use super::workspace::{self, RunDir};
 use crate::backend::{Run, SandboxBackend};
 use crate::core::{Policy, Result, Workspace};
+use crate::foreground;
 use crate::git::git;
+
+/// The terminal that a command gets.
+enum Screen<'a> {
+    None,
+    Relayed(&'a Terminal),
+    Own(&'a OwnTerminal),
+}
 
 struct Sandbox<B> {
     id: String,
@@ -25,13 +33,12 @@ struct Sandbox<B> {
 }
 
 impl<B: SandboxBackend> Sandbox<B> {
-    fn command(
-        &self,
-        cwd: &Path,
-        command: &[OsString],
-        terminal: Option<&Terminal>,
-    ) -> Result<Command> {
-        let path = terminal.map(|terminal| terminal.path.as_path());
+    fn command(&self, cwd: &Path, command: &[OsString], screen: Screen) -> Result<Command> {
+        let path = match screen {
+            Screen::None => None,
+            Screen::Relayed(terminal) => Some(terminal.path.as_path()),
+            Screen::Own(terminal) => Some(terminal.path.as_path()),
+        };
         let mut child = self.backend.command(&self.policy, path, command)?;
         child
             .current_dir(cwd)
@@ -46,15 +53,29 @@ impl<B: SandboxBackend> Sandbox<B> {
         }
         child.env("NODE_USE_ENV_PROXY", "1");
         child.env(watchdog::MARKER, &self.id);
-        let slave = terminal.filter(|_| !B::TAKES_TERMINAL).map(Terminal::slave_fd);
+        let own = matches!(screen, Screen::Own(_));
+        let fd = match screen {
+            _ if B::TAKES_TERMINAL => None,
+            Screen::None => None,
+            Screen::Relayed(terminal) => Some(terminal.slave_fd()),
+            Screen::Own(terminal) => Some(terminal.fd),
+        };
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             child.pre_exec(move || {
+                if own {
+                    return match fd {
+                        Some(fd) => foreground::take(fd),
+                        // Out of the way of Ctrl-C, which is for the command inside.
+                        None if libc::setpgid(0, 0) < 0 => Err(io::Error::last_os_error()),
+                        None => Ok(()),
+                    };
+                }
                 // A new session drops the real controlling terminal.
                 if libc::setsid() < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                if let Some(fd) = slave
+                if let Some(fd) = fd
                     && libc::ioctl(fd, libc::TIOCSCTTY as _, 0) < 0
                 {
                     return Err(io::Error::last_os_error());
@@ -65,15 +86,18 @@ impl<B: SandboxBackend> Sandbox<B> {
         Ok(child)
     }
 
-    fn run(&self) -> Result<ExitStatus> {
+    fn run(&self, own: Option<OwnTerminal>) -> Result<ExitStatus> {
+        if let Some(terminal) = own {
+            return self.run_in(&terminal);
+        }
         let terminal = Terminal::open()?;
-        let mut command =
-            self.command(&self.policy.start, &self.policy.command, terminal.as_ref())?;
+        let screen = terminal.as_ref().map_or(Screen::None, Screen::Relayed);
+        let mut command = self.command(&self.policy.start, &self.policy.command, screen)?;
         if let Some(terminal) = &terminal {
             terminal.attach(&mut command)?;
         }
         let mut child = command.spawn()?;
-        self.watchdog.begin(child.id() as i32)?;
+        self.begin(&child)?;
         // Drop our copies of the slave, or the relay never sees the end of output.
         drop(command);
         let relay = terminal.map(Terminal::relay).transpose()?;
@@ -81,6 +105,28 @@ impl<B: SandboxBackend> Sandbox<B> {
         self.watchdog.end()?;
         drop(relay);
         Ok(status)
+    }
+
+    /// Runs the command in fsb's own session, in front of its terminal.
+    fn run_in(&self, terminal: &OwnTerminal) -> Result<ExitStatus> {
+        let screen = Screen::Own(terminal);
+        let mut command = self.command(&self.policy.start, &self.policy.command, screen)?;
+        self.watchdog.begin(std::process::id() as i32)?;
+        let mut child = command.spawn()?;
+        watchdog::forward_to(child.id() as i32);
+        let status = match B::TAKES_TERMINAL {
+            true => child.wait(),
+            false => foreground::wait(&child, terminal.fd),
+        };
+        self.watchdog.end()?;
+        Ok(status?)
+    }
+
+    /// For a command with a session of its own.
+    fn begin(&self, child: &Child) -> io::Result<()> {
+        let session = child.id() as i32;
+        watchdog::forward_to(session);
+        self.watchdog.begin(session)
     }
 
     /// Runs git on the clone inside the sandbox: its hooks and config are untrusted.
@@ -100,12 +146,12 @@ impl<B: SandboxBackend> Sandbox<B> {
 
     fn output(&self, command: &[OsString]) -> Result<Output> {
         let child = self
-            .command(self.policy.workspace.root(), command, None)?
+            .command(self.policy.workspace.root(), command, Screen::None)?
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        self.watchdog.begin(child.id() as i32)?;
+        self.begin(&child)?;
         let output = child.wait_with_output();
         self.watchdog.end()?;
         Ok(output?)
@@ -144,8 +190,13 @@ impl<B: SandboxBackend> Sandbox<B> {
     }
 }
 
-/// `dir` was made for this run, and goes with it.
-pub fn supervise<B: SandboxBackend>(id: String, dir: RunDir, policy: Policy) -> Result<ExitCode> {
+/// `dir` was made for this run, and goes with it. With a `terminal`, the command gets that one.
+pub fn supervise<B: SandboxBackend>(
+    id: String,
+    dir: RunDir,
+    policy: Policy,
+    terminal: Option<OwnTerminal>,
+) -> Result<ExitCode> {
     // It forks, so it comes before anything that starts a thread.
     let watchdog = Watchdog::start(&id)?;
     watchdog::forward_signals();
@@ -162,7 +213,7 @@ pub fn supervise<B: SandboxBackend>(id: String, dir: RunDir, policy: Policy) -> 
     let backend = B::open(&policy, &Run { id: &id, dir: dir.path(), proxy_port })?;
     let mut sandbox = Sandbox { id, backend, dir, policy, proxy_port, watchdog };
 
-    let status = sandbox.run();
+    let status = sandbox.run(terminal);
     for note in sandbox.backend.finish() {
         eprintln!("fsb: {note}");
     }

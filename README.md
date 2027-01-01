@@ -119,6 +119,17 @@ more file or folder, and `--env NAME` passes one more variable in. For something
   adds one, such as `api.anthropic.com`. fsb names what it blocked. On macOS the sandbox
   cannot reach servers of its own then.
 
+### Started by another program
+
+A program that opens a terminal only to run fsb in it, such as a terminal multiplexer, can
+add `--own-terminal`. The command then gets that very terminal, not one that fsb makes and
+copies to it. So a program that asks the terminal what is in front finds the command, its
+folder and its process, not fsb.
+
+The command can type into that terminal, so nothing else may use it. fsb refuses the option
+unless it leads the terminal's session and is alone in it. In a shell it never is: the
+command could type into the shell, which runs outside the sandbox.
+
 ## On Linux
 
 Linux can keep a file as it is but not keep one from being made. fsb removes a new
@@ -145,6 +156,10 @@ repository it puts an empty `.git` folder there during the run, so that none can
 - On macOS it shares your machine's `localhost`. It cannot reach the servers that run when
   fsb starts, but it can reach one that you start later, and others on your network can
   reach a server that it runs. On Linux neither is so.
+- With `--own-terminal`, what the command does to the terminal is not undone by a second one
+  in between. fsb checks at the start that nothing else runs there. It cannot see a program
+  that opens the terminal later, or that reads it without being in its session: whoever
+  starts fsb so has to keep that terminal for it alone.
 - There are no memory or CPU limits.
 - Your SSH keys and git logins are out of reach, so push from outside.
 - Look at what was written there before you run it outside the sandbox.

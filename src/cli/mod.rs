@@ -23,6 +23,8 @@ copied to all of them.
   --env NAME       pass the environment variable NAME in
   --local [PORT]   also allow connecting to the server on PORT of this machine, such as
                    a local model, or without PORT to all that run now
+  --own-terminal   hand fsb's own terminal to COMMAND, for a program that opens a terminal
+                   only to run fsb in it. Refused in a shell, which COMMAND could type into
   --dry-run        show what would be allowed, without running it
   --help           show this
 ";
@@ -38,6 +40,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Options> {
         let switch = match flag.as_str() {
             "--clone" => Some(&mut options.clone),
             "--only-listed" => Some(&mut options.only_listed),
+            "--own-terminal" => Some(&mut options.own_terminal),
             "--dry-run" => Some(&mut options.dry_run),
             "--help" => Some(&mut options.help),
             _ => None,

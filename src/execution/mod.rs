@@ -8,4 +8,5 @@ mod watchdog;
 mod workspace;
 
 pub use lifecycle::supervise;
+pub use terminal::OwnTerminal;
 pub use workspace::RunDir;

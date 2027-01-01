@@ -51,6 +51,11 @@ Only four things cross the line, so they are what to review most carefully:
 3. the proxy
 4. the terminal
 
+The terminal is one that fsb makes, and copies to yours: a program can type into the terminal
+it is in, and what reads yours is your shell. With `--own-terminal` the command gets the
+terminal that fsb is in. So that is refused unless fsb leads the session of that terminal and
+no other program is in the session.
+
 The supervisor never trusts what comes from below: not a path, a link, a file's content
 or a request.
 
@@ -83,6 +88,7 @@ Pure code decides, and a thin layer around it acts.
 src/
   main.rs  lib.rs    connects the parts
   git.rs             runs git as you, outside the sandbox
+  foreground.rs      puts a command in front of a terminal, outside or inside the sandbox
   cli/               arguments -> Options
 
   core/              pure: no system calls
@@ -139,6 +145,12 @@ uses bubblewrap, a guard for files, and links to the proxy and to allowed server
 On Linux bubblewrap starts first, and the command only inside it. So a part of fsb goes in
 with it (`inside.rs`): it gives the command the terminal, and then becomes the command. If
 bubblewrap had the terminal too, Ctrl-C would end the sandbox instead of reaching the command.
+
+With `--own-terminal` the command shares a session with fsb, in a group of its own that is in
+front. That changes three things. What is to end is then fsb's own session, which the watchdog
+knows before the command starts. Ctrl-Z can stop the command, and there is no shell to wake it,
+so its parent does that at once. On Linux that parent is the part of fsb inside, which
+stays for it, as fsb outside cannot see the command stop.
 
 ## The types
 
