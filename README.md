@@ -111,7 +111,21 @@ For a model on your own machine, open its port, such as Ollama's:
 
 `--local` without a port opens all servers that run on your machine when fsb starts. On Linux
 only ports from 1024 can be opened. `--read PATH` lets it read one
-more file or folder, and `--env NAME` passes one more variable in. For something stricter:
+more file or folder, and `--env NAME` passes one more variable in.
+
+`--socket PATH` lets it connect to one Unix socket outside. **Whatever
+listens there decides what the sandbox may do**, with all the powers that it has itself. Name
+only one that is made for programs you do not trust: through Docker's socket, or that of your
+SSH agent, the sandbox could do as it likes with your files or keys. fsb says at each run
+which socket is open.
+
+- It has to be there when fsb starts. In the sandbox it has the path that `--dry-run` shows,
+  which is the one you gave with links followed.
+- It cannot be in the project or in a project's home folder, nor may a link there lead to it,
+  as the sandbox could have left that link for your next run.
+- On Linux, one that is made anew during the run is out of reach until the next run.
+
+For something stricter:
 
 - `--clone` works in a clone, and brings changes back as a branch, `fsb/<id>`. Your
   uncommitted changes are not in it.
@@ -145,6 +159,9 @@ repository it puts an empty `.git` folder there during the run, so that none can
 - On macOS it shares your machine's `localhost`. It cannot reach the servers that run when
   fsb starts, but it can reach one that you start later, and others on your network can
   reach a server that it runs. On Linux neither is so.
+- On Linux it can connect to a Unix socket in any folder that it can read, such as one that a
+  program of yours has in the project, or in a folder you opened with `--read`. On macOS it can
+  connect to none but those you name with `--socket`, its own included.
 - There are no memory or CPU limits.
 - Your SSH keys and git logins are out of reach, so push from outside.
 - Look at what was written there before you run it outside the sandbox.

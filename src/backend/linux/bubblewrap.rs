@@ -46,6 +46,12 @@ impl SandboxBackend for Bubblewrap {
             }
         }
 
+        // After the folders, or one of those could cover it. Read-only does not keep a program
+        // from connecting, but it does from changing who else may.
+        for path in &policy.sockets {
+            mounts.add("--ro-bind", path);
+        }
+
         let mut sandboxed = Command::new("bwrap");
         sandboxed.args([
             "--unshare-pid",

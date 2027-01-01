@@ -20,6 +20,8 @@ copied to all of them.
   --only-listed    allow only HTTPS to common package registries and GitHub
   --allow DOMAIN   as --only-listed, with DOMAIN too, or *.DOMAIN for its subdomains
   --read PATH      also allow reading PATH
+  --socket PATH    also allow connecting to the Unix socket PATH outside. Whatever listens
+                   there decides what the sandbox may do with it
   --env NAME       pass the environment variable NAME in
   --local [PORT]   also allow connecting to the server on PORT of this machine, such as
                    a local model, or without PORT to all that run now
@@ -55,7 +57,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             continue;
         }
-        if !["--allow", "--read", "--env"].contains(&flag.as_str()) {
+        if !["--allow", "--read", "--socket", "--env"].contains(&flag.as_str()) {
             return Err(format!("unknown option {flag}\n\n{USAGE}").into());
         }
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -66,6 +68,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Options> {
                 options.domains.push(value.to_ascii_lowercase());
             }
             "--read" => options.reads.push(value.into()),
+            "--socket" => options.sockets.push(value.into()),
             _ => options.env.push(value),
         }
     }
@@ -86,8 +89,18 @@ fn add_port(servers: &mut LocalServers, port: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    const WORDS: &[&str] =
-        &["--clone", "--dry-run", "--allow", "--env", "--local", "--", "5432", "tool", "-x"];
+    const WORDS: &[&str] = &[
+        "--clone",
+        "--dry-run",
+        "--allow",
+        "--env",
+        "--socket",
+        "--local",
+        "--",
+        "5432",
+        "tool",
+        "-x",
+    ];
 
     fn parsed(words: &[&str]) -> Option<Options> {
         parse(words.iter().map(OsString::from)).ok()

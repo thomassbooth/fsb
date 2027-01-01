@@ -1,10 +1,12 @@
 //! Finds the facts that a policy is built from.
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::os::unix::fs::FileTypeExt;
+use std::path::{Component, Path, PathBuf};
 
 use super::system;
-use crate::core::{Facts, Git, LocalServers, Options, Result, program};
+use crate::core::{Facts, Git, LocalServers, Options, Result, Socket, program};
 use crate::git::git;
 
 pub fn discover(options: &Options) -> Result<Facts> {
@@ -33,9 +35,19 @@ pub fn discover(options: &Options) -> Result<Facts> {
         let real = fs::canonicalize(path);
         reads.push(real.map_err(|error| format!("--read {}: {error}", path.display()))?);
     }
+    let mut sockets = Vec::new();
+    for path in &options.sockets {
+        sockets
+            .push(socket(path).map_err(|error| format!("--socket {}: {error}", path.display()))?);
+    }
     let here = env::current_dir()?;
     let start = here.canonicalize()?;
-    if [&home, &program, &start].into_iter().chain(&reads).any(|path| path.to_str().is_none()) {
+    if [&home, &program, &start]
+        .into_iter()
+        .chain(&reads)
+        .chain(sockets.iter().map(|s| &s.path))
+        .any(|path| path.to_str().is_none())
+    {
         return Err("a path is not UTF-8".into());
     }
     let busy_ports = if options.only_listed && options.local_servers != LocalServers::All {
@@ -50,6 +62,7 @@ pub fn discover(options: &Options) -> Result<Facts> {
         installed,
         system: tools,
         reads,
+        sockets,
         rustup: Some(home.join(".rustup")).filter(|path| path.is_dir()),
         shell,
         env: env::vars_os().collect(),
@@ -57,6 +70,46 @@ pub fn discover(options: &Options) -> Result<Facts> {
         busy_ports,
         home,
     })
+}
+
+fn socket(path: &Path) -> Result<Socket> {
+    let socket = follow(path)?;
+    // On Linux a file or folder would be opened to the sandbox as a socket is.
+    if !fs::symlink_metadata(&socket.path)?.file_type().is_socket() {
+        return Err("this is not a socket".into());
+    }
+    Ok(socket)
+}
+
+/// Goes along a path as the system does, and remembers the links on the way.
+fn follow(path: &Path) -> io::Result<Socket> {
+    const MOST_LINKS: usize = 40; // as on Linux, which also ends a circle
+    let (mut at, mut left, mut links) = (env::current_dir()?, path.to_path_buf(), Vec::new());
+    loop {
+        let mut parts = left.components();
+        let Some(part) = parts.next() else { break };
+        let mut after = parts.as_path().to_path_buf();
+        match part {
+            Component::RootDir => at = "/".into(),
+            Component::ParentDir => {
+                at.pop();
+            }
+            Component::Normal(name) => match fs::read_link(at.join(name)) {
+                Ok(_) if links.len() == MOST_LINKS => {
+                    return Err(io::Error::other("too many links"));
+                }
+                Ok(target) => {
+                    // By the folder's real name, as macOS takes "App" for "app".
+                    links.push(at.canonicalize()?.join(name));
+                    after = target.join(after);
+                }
+                Err(_) => at.push(name),
+            },
+            Component::CurDir | Component::Prefix(_) => {}
+        }
+        left = after;
+    }
+    Ok(Socket { path: at.canonicalize()?, links })
 }
 
 fn on_path(program: &Path) -> Option<PathBuf> {
@@ -90,4 +143,55 @@ fn repository(start: &Path) -> Result<Option<Git>> {
         author_email: setting(&["user.email"]),
         root,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// Each path of up to four parts through a folder with links of every kind.
+    #[test]
+    fn follows_a_path_as_the_system_does_and_names_each_link() {
+        let root = env::temp_dir().join(format!("fsb-follow-{}", std::process::id()));
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        let root = root.canonicalize().unwrap();
+        for folder in [root.clone(), root.join("a"), root.join("a/b")] {
+            fs::write(folder.join("file"), "").unwrap();
+            symlink("..", folder.join("up")).unwrap();
+            symlink("file", folder.join("near")).unwrap();
+            symlink(root.join("a/up/a"), folder.join("far")).unwrap();
+            symlink("circle", folder.join("circle")).unwrap();
+        }
+        const PARTS: &[&str] = &["a", "b", "file", "up", "near", "far", "circle", "..", "."];
+        let mut paths = vec![root.clone()];
+        let mut found = 0;
+        for _ in 0..4 {
+            paths = paths.iter().flat_map(|p| PARTS.iter().map(|part| p.join(part))).collect();
+            // Above the root there are other files than the test's.
+            paths.retain(|path| path.canonicalize().map_or(true, |real| real.starts_with(&root)));
+            for path in &paths {
+                let Ok(real) = path.canonicalize() else { continue };
+                found += 1;
+                let socket = follow(path).unwrap();
+                assert_eq!(socket.path, real, "{path:?}");
+                for link in &socket.links {
+                    assert!(fs::read_link(link).is_ok(), "{link:?} in {path:?}");
+                    assert_eq!(
+                        link.parent().unwrap().canonicalize().unwrap(),
+                        link.parent().unwrap()
+                    );
+                }
+                // Without links on the way it is the path itself, but for "." and "..".
+                let named = ["up", "near", "far"];
+                let named = |p: &Component| named.iter().any(|n| p.as_os_str() == *n);
+                let direct = path.strip_prefix(&root).unwrap().components().filter(named).count();
+                assert!(socket.links.len() >= direct, "{path:?} {:?}", socket.links);
+                assert_eq!(socket.links.is_empty(), direct == 0, "{path:?} {:?}", socket.links);
+            }
+        }
+        assert!(found > 400, "{found}");
+        assert!(follow(&root.join("circle")).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

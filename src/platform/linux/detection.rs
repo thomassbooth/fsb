@@ -18,6 +18,9 @@ pub fn capabilities(policy: &Policy) -> Capabilities {
         low_ports: Support::Missing(
             "on Linux, --local can only open ports from 1024: have the server listen on one".into(),
         ),
+        other_sockets: Support::Limited(
+            "a Unix socket in a folder that the sandbox can read can be connected to".into(),
+        ),
         kept_files: kept_files(&policy.files),
         repository_place: repository_place(&policy.files),
     }

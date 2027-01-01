@@ -44,12 +44,18 @@ TRUSTED    supervisor    your normal powers: proxy, terminal, cleanup
 HOSTILE    command       and every program it starts
 ```
 
-Only four things cross the line, so they are what to review most carefully:
+Only five things cross the line, so they are what to review most carefully:
 
 1. the project folder
 2. the project's home, with the logins in it
 3. the proxy
 4. the terminal
+5. a Unix socket outside, if the user let one in with `--socket`
+
+fsb only opens that socket, and does not see what goes through it: whatever listens there
+decides what the sandbox may do, and has to treat all that it gets as hostile. fsb says so at
+each run. It refuses a socket that is, or is reached by a link, where a sandbox of the project
+can write, as the last run could have put a link there that leads to any other socket.
 
 The supervisor never trusts what comes from below: not a path, a link, a file's content
 or a request.
@@ -204,6 +210,7 @@ one, runs a key that begins with "!" as a command.
 | Kept files that do not exist yet | removed as soon as they are made | cannot be made |
 | A `.git` where there is none | an empty folder holds its place, read-only inside | cannot be made |
 | Public internet | an empty network namespace, with a socket to the proxy | direct connections are denied, but for this machine |
+| Unix sockets outside | each that is allowed is mounted, read-only | all are denied, but for the paths that are allowed |
 | This machine's servers | not in the network namespace: a socket leads to each that is allowed | those that ran before are denied, by port |
 | Processes | a PID namespace: all end with the first one | found and killed by fsb |
 
@@ -211,6 +218,8 @@ one, runs a key that begins with "!" as a command.
 
 - **Linux:** a kept file that did not exist is there for a moment before it is removed,
   and another program could read it in that time.
+- **Linux:** a Unix socket in a folder that the sandbox can read can be connected to, as a
+  read-only mount does not keep a program from that.
 - **macOS:** the sandbox shares this machine's `localhost`. To let it reach servers of its
   own, all ports are open but those already in use, so it can reach one you start later.
 - **macOS:** a process that hides from the search can outlive the run. It stays inside
@@ -270,6 +279,7 @@ fsb works after each step.
 6. The namespace backend, chosen with an option while it is new. When the same escape
    tests pass on both Linux backends, it is the default and bubblewrap goes.
 7. Limits on time, memory and CPU. Linux can enforce them; macOS can only watch and stop.
+8. Done: `--socket`, which lets one Unix socket outside in.
 
 A library for other programs and a config file may come later. The config belongs in your
 home folder: in the project, the command could loosen its own sandbox for the next run.

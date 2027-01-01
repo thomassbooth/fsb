@@ -15,6 +15,7 @@ pub struct Options {
     /// Domains to allow beside the usual ones.
     pub domains: Vec<String>,
     pub reads: Vec<PathBuf>,
+    pub sockets: Vec<PathBuf>,
     pub env: Vec<String>,
     /// Empty for a terminal.
     pub command: Vec<OsString>,
@@ -36,6 +37,8 @@ pub struct Facts {
     pub system: Vec<PathBuf>,
     /// The paths of `Options::reads`, with links followed.
     pub reads: Vec<PathBuf>,
+    /// The sockets of `Options::sockets`.
+    pub sockets: Vec<Socket>,
     pub rustup: Option<PathBuf>,
     pub shell: PathBuf,
     pub env: BTreeMap<OsString, OsString>,
@@ -43,6 +46,15 @@ pub struct Facts {
     pub tool_env: Vec<(&'static str, OsString)>,
     /// Ports of the servers that already run on this machine.
     pub busy_ports: Vec<u16>,
+}
+
+/// A Unix socket outside.
+#[derive(Clone, Default)]
+pub struct Socket {
+    /// Where it is, with links followed.
+    pub path: PathBuf,
+    /// Each link that was followed to get there.
+    pub links: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -80,6 +92,8 @@ pub struct Policy {
     /// Where two are about one path, the later counts.
     pub files: Vec<Access>,
     pub network: Network,
+    /// The Unix sockets outside that can be connected to.
+    pub sockets: Vec<PathBuf>,
     pub env: BTreeMap<OsString, OsString>,
     /// What the user should know: where this allows more than they may expect.
     pub notes: Vec<String>,
@@ -100,6 +114,7 @@ impl Policy {
             system: Vec::new(),
             files,
             network,
+            sockets: Vec::new(),
             env: BTreeMap::new(),
             notes: Vec::new(),
         }
@@ -196,6 +211,9 @@ impl fmt::Display for Policy {
         }
         for port in &self.network.servers {
             line("network", &format_args!("port {port} of this machine"))?;
+        }
+        for path in &self.sockets {
+            line("socket", &path.display())?;
         }
         // Only the names: a value can be a secret, and this is made to be shown.
         for name in self.env.keys() {

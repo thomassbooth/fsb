@@ -72,6 +72,13 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
                 .into(),
         );
     }
+    let sockets = sockets(facts, &own)?;
+    for path in &sockets {
+        notes.push(format!(
+            "the sandbox can connect to {}: whatever listens there decides what the sandbox may do",
+            path.display()
+        ));
+    }
     let env = env(options, facts, &home, &temp, &workspace);
     let system = facts.system.clone();
     Ok(Policy {
@@ -85,6 +92,7 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
         system,
         files,
         network: network(options, facts),
+        sockets,
         env,
         notes,
     })
@@ -100,6 +108,36 @@ fn project(facts: &Facts) -> &Path {
         Some(git) => &git.common_dir,
         None => &facts.start,
     }
+}
+
+/// The sockets that are let in. None may be where a sandbox of this project, or of another,
+/// can write: it could have put a link there that leads its next run to any other socket.
+fn sockets(facts: &Facts, own: &Path) -> Result<Vec<PathBuf>> {
+    let projects = own.join("projects");
+    let root = facts.git.as_ref().map_or(&facts.start, |git| &git.root);
+    let written: Vec<&Path> = [&projects, project(facts), root]
+        .into_iter()
+        // No sandbox is ever given the folder around your home: see `workspace`.
+        .filter(|folder| !facts.home.starts_with(folder))
+        .collect();
+    let mut sockets = Vec::new();
+    for socket in &facts.sockets {
+        for path in socket.links.iter().chain([&socket.path]) {
+            if let Some(folder) = written.iter().find(|folder| path.starts_with(folder)) {
+                return Err(format!(
+                    "--socket {}: a sandbox can write to {}, so it could lead to another \
+                     socket. Use one that is somewhere else",
+                    path.display(),
+                    folder.display()
+                )
+                .into());
+            }
+        }
+        if !sockets.contains(&socket.path) {
+            sockets.push(socket.path.clone());
+        }
+    }
+    Ok(sockets)
 }
 
 /// A folder name for a project, which is the same each time.
@@ -197,7 +235,7 @@ fn env(
 
 #[cfg(test)]
 mod tests {
-    use super::super::Git;
+    use super::super::{Git, Socket};
     use super::*;
 
     fn options() -> Options {
@@ -417,6 +455,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A socket at each place, got to straight, or by links at one or two others.
+    #[test]
+    fn no_socket_is_let_in_by_way_of_what_a_sandbox_can_write() {
+        for (root, git) in LAYOUTS {
+            let facts = |sockets| Facts {
+                start: root.into(),
+                sockets,
+                git: git.map(|(dir, common_dir)| Git {
+                    root: root.into(),
+                    dir: dir.into(),
+                    common_dir: common_dir.into(),
+                    head: Some("abc".into()),
+                    ..Default::default()
+                }),
+                ..facts()
+            };
+            let live = policy(&options(), &facts(vec![])).files;
+            let other = "/home/me/.fsb/projects/other-1/home/s".to_string();
+            let inside = [format!("{root}/s"), format!("{root}/.vscode/s"), other];
+            let shared = git.map(|(_, common)| format!("{common}/s"));
+            let main = git.and_then(|(_, common)| common.strip_suffix("/.git"));
+            let main = main.map(|main| format!("{main}/s"));
+            let outside = ["/home/me/app-not/s", "/srv/s", "/home/me/.fsb/s"].map(String::from);
+            let places: Vec<_> =
+                inside.iter().chain(&shared).chain(&main).chain(&outside).collect();
+            assert!(outside.iter().all(|path| !writable(&live, path)), "{root}");
+            let all = || places.iter().copied();
+            for (path, a, b) in
+                all().flat_map(|p| all().flat_map(move |a| all().map(move |b| (p, a, b))))
+            {
+                for links in [vec![], vec![a], vec![a, b]] {
+                    let passed = links.iter().chain([&path]);
+                    let safe = passed.clone().all(|place| outside.contains(place));
+                    let socket = Socket {
+                        path: path.into(),
+                        links: links.iter().map(PathBuf::from).collect(),
+                    };
+                    let facts = facts(vec![socket.clone(), socket]);
+                    for clone in [false, true] {
+                        let options = Options { clone, ..options() };
+                        match build(&options, &facts, Path::new("/run")) {
+                            Ok(policy) => {
+                                assert!(safe, "{root} {path} {links:?}");
+                                assert_eq!(policy.sockets, [PathBuf::from(path)]);
+                                let said = |note: &&String| note.contains(path.as_str());
+                                assert_eq!(policy.notes.iter().filter(said).count(), 1);
+                            }
+                            Err(error) => assert!(!safe, "{root} {path} {links:?}: {error}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Settings kept in a repository at the home are no reason to refuse all sockets there.
+    #[test]
+    fn a_clone_of_the_home_itself_can_have_a_socket_in_it() {
+        let mut facts = facts();
+        let git = facts.git.as_mut().unwrap();
+        (git.root, git.dir) = ("/home/me".into(), "/home/me/.git".into());
+        git.common_dir = git.dir.clone();
+        facts.sockets = vec![Socket { path: "/home/me/run/s".into(), links: vec![] }];
+        let cloning = Options { clone: true, ..options() };
+        assert_eq!(policy(&cloning, &facts).sockets, [Path::new("/home/me/run/s")]);
     }
 
     /// Each set of ports in use, with each that can be asked for, in any order and twice.
