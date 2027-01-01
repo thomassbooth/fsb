@@ -91,10 +91,12 @@ src/
     capabilities.rs  Policy + Capabilities -> what falls short
     program.rs       what a program in the home folder needs
     protected.rs     what must not be changed in a project
+    gitconfig.rs     which of git's settings lead to files and programs
     error.rs
 
   platform/          the machine -> Facts and Capabilities; reads, never changes
     facts.rs         the project, its repository, the command
+    gitconfig.rs     follows git's config to all that it leads to
     networks.rs      the networks this machine is part of
     macos/  linux/   tools and paths, and detection.rs
 
@@ -172,6 +174,26 @@ env       PATH, TERM, LANG, USER and the like, and the git author
 
 Your SSH keys, Keychain, other projects and the rest of your home are not named, so they
 are out of reach.
+
+## What git's config leads to
+
+To keep `.git/config` is not enough: it can include a file of the project, or name a folder of
+hooks or a program there. `platform/gitconfig.rs` starts at each config that git reads for the
+project, also the user's own and that of each worktree, and follows:
+
+- `include` and `includeIf`, whether or not the condition holds now: the sandbox can change
+  the branch
+- `core.hooksPath` and `init.templateDir`, and hooks that are links
+- settings that hold a command, such as `filter.*.clean` and `core.fsmonitor`: the program, and
+  each word that is the path of a file
+
+It names every link on the way too, and what does not exist yet. `core/protected.rs` keeps
+those that the sandbox could change, with the folders on the way to them. It does not name the
+others, as they are out of reach, and on Linux to keep a path is to show it. On Linux a
+link cannot be kept, so fsb does not start if one of them is among the project's files.
+
+Aliases are left out, as they run only when the user types one. So is what those programs and
+hooks use in turn, which cannot be known.
 
 ## Homes
 

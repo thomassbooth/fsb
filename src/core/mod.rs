@@ -4,6 +4,7 @@
 mod build;
 mod capabilities;
 mod error;
+pub mod gitconfig;
 mod policy;
 pub mod program;
 mod protected;

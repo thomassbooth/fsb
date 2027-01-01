@@ -52,8 +52,9 @@ pub struct Git {
     pub dir: PathBuf,
     /// Differs from `dir` in a worktree.
     pub common_dir: PathBuf,
-    /// Where hooks are if the repository says so itself.
-    pub hooks: Option<PathBuf>,
+    /// What git's config leads to, such as files that it includes, hooks and programs, and
+    /// the links on the way. Wherever they are, and also if they do not exist yet.
+    pub leads: Vec<PathBuf>,
     /// The commit that is checked out, if there is one yet.
     pub head: Option<String>,
     /// The folder in the repository where fsb was started, if that commit has it.
@@ -133,6 +134,25 @@ pub enum Access {
     Keep(PathBuf),
     /// No changes to this or to anything in it, also if it does not exist yet.
     KeepAll(PathBuf),
+}
+
+/// Whether the sandbox can change a path, or make it.
+pub fn writable(files: &[Access], path: &Path) -> bool {
+    files.iter().fold(false, |can, access| match access {
+        Access::Write(folder) if path.starts_with(folder) => true,
+        Access::Keep(kept) if path == kept => false,
+        Access::KeepAll(kept) if path.starts_with(kept) => false,
+        _ => can,
+    })
+}
+
+/// Whether the sandbox can change what is in a path, also if it cannot change the path itself.
+pub fn open(files: &[Access], path: &Path) -> bool {
+    files.iter().fold(false, |can, access| match access {
+        Access::Write(folder) if path.starts_with(folder) => true,
+        Access::KeepAll(kept) if path.starts_with(kept) => false,
+        _ => can,
+    })
 }
 
 /// What can be reached. All of it is through fsb: there is no direct way out.
