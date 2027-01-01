@@ -19,6 +19,28 @@ fn environment_is_not_passed_in() {
     assert!(text(&out).contains("done") && !text(&out).contains("leaked"), "{}", text(&out));
 }
 
+/// Else one run could write what the next may do.
+#[test]
+fn does_not_start_where_the_sandbox_could_change_the_users_options() {
+    let repo = Repo::new("options");
+    let own = repo.home().join(".fsb");
+    let link = own.join("options");
+    let refused = |folder: &std::path::Path| {
+        let mut fsb = repo.fsb();
+        let out = fsb.current_dir(folder).args(["--", "echo", "STARTED"]).output().unwrap();
+        assert!(!out.status.success() && !text(&out).contains("STARTED"), "{}", text(&out));
+        text(&out)
+    };
+    fs::create_dir(&own).unwrap();
+    // There are none yet, so it could make them.
+    assert!(refused(&own).contains("with your options has its place in it"));
+    fs::write(repo.0.join("mine"), "--only-listed").unwrap();
+    std::os::unix::fs::symlink(repo.0.join("mine"), &link).unwrap();
+    assert!(refused(&repo.0).contains("with your options has its place in it"));
+    fs::remove_file(repo.0.join("mine")).unwrap();
+    assert!(refused(&repo.0).contains("could not read ~/.fsb/options"));
+}
+
 #[test]
 fn git_config_from_the_sandbox_stays_in_the_sandbox() {
     let repo = Repo::new("gitconfig");

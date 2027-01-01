@@ -57,6 +57,17 @@ decides what the sandbox may do, and has to treat all that it gets as hostile. f
 each run. It refuses a socket that is, or is reached by a link, where a sandbox of the project
 can write, as the last run could have put a link there that leads to any other socket.
 
+What a run may do is asked for in three places. `~/.fsb/options` and the command line are the
+user's, and may hold anything. `FSB_OPTIONS` is not trusted as much, as a `.env` that a run
+wrote can set it for the next one. So it may only allow less, or pick what the file names in a
+line with `may`: a folder of sockets, or a variable. Whatever it holds, the policy is never wider
+than without it, but for those. A socket is compared by where it really is with the folder as the
+file has it, so no link leads out of the folder, and a folder that became a link allows nothing.
+fsb does not start where a sandbox can write the file, or a link that leads to it.
+
+This holds only for that variable. `HOME` says where the file is, and `PATH` which fsb and which
+command are run, so who can set those needs no option.
+
 The supervisor never trusts what comes from below: not a path, a link, a file's content
 or a request.
 
@@ -64,7 +75,7 @@ or a request.
 
 | Step | Where |
 |---|---|
-| 1. Read the request | `cli/` |
+| 1. Read the request | `cli/`, with the file from `platform/` |
 | 2. Find the facts, and what this machine can enforce | `platform/` |
 | 3. Build the policy, and check that it can be enforced | `core/` |
 | 4. Prepare: folders, proxy, whatever the backend needs | `execution/`, `backend/` |
@@ -89,7 +100,7 @@ Pure code decides, and a thin layer around it acts.
 src/
   main.rs  lib.rs    connects the parts
   git.rs             runs git as you, outside the sandbox
-  cli/               arguments -> Options
+  cli/               the user's file, FSB_OPTIONS and arguments -> Options
 
   core/              pure: no system calls
     policy.rs        Options, Facts and Policy
@@ -188,6 +199,7 @@ another:
 ~/.fsb/projects/<project>/home/      the only one of these that the sandbox can reach
 ~/.fsb/projects/<project>/state/     what fsb remembers of that home
 ~/.fsb/setup/                        what the user wants in each home
+~/.fsb/options                       what the user wants in each run
 ```
 
 A project is a repository with all of its worktrees, as they share a git folder and can
@@ -280,9 +292,11 @@ fsb works after each step.
    tests pass on both Linux backends, it is the default and bubblewrap goes.
 7. Limits on time, memory and CPU. Linux can enforce them; macOS can only watch and stop.
 8. Done: `--socket`, which lets one Unix socket outside in.
+9. Done: options for every run, in `~/.fsb/options` and `FSB_OPTIONS`. The file is in your home
+   folder: in the project, the command could loosen its own sandbox for the next run.
 
-A library for other programs and a config file may come later. The config belongs in your
-home folder: in the project, the command could loosen its own sandbox for the next run.
+A library for other programs may come later. Until then they can run fsb: the README says which
+lines of `--dry-run` they can rely on.
 
 ## Open questions
 

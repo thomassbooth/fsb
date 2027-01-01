@@ -6,11 +6,38 @@ use std::os::unix::fs::FileTypeExt;
 use std::path::{Component, Path, PathBuf};
 
 use super::system;
-use crate::core::{Facts, Git, LocalServers, Options, Result, Socket, program};
+use crate::core::{Facts, Followed, Git, LocalServers, OPTIONS_FILE, Options, Result, program};
 use crate::git::git;
 
+pub fn home() -> Result<PathBuf> {
+    Ok(fs::canonicalize(env::var_os("HOME").ok_or("HOME is not set")?)?)
+}
+
+/// The text of the user's own options, which is empty if there are none.
+pub fn options(home: &Path) -> Result<String> {
+    match fs::read_to_string(home.join(OPTIONS_FILE)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        text => Ok(text.map_err(|error| format!("could not read ~/{OPTIONS_FILE}: {error}"))?),
+    }
+}
+
+/// Where the user's options are. If there are none, where a sandbox could make them.
+fn options_place(home: &Path) -> Result<Followed> {
+    let file = home.join(OPTIONS_FILE);
+    if fs::symlink_metadata(&file).is_ok() {
+        let place = follow(&file);
+        return Ok(place.map_err(|error| format!("could not read ~/{OPTIONS_FILE}: {error}"))?);
+    }
+    let folder = file.parent().and_then(|folder| follow(folder).ok());
+    let name = Path::new(OPTIONS_FILE).file_name().unwrap_or_default();
+    Ok(match folder {
+        Some(Followed { path, links }) => Followed { path: path.join(name), links },
+        None => Followed { path: file, links: Vec::new() },
+    })
+}
+
 pub fn discover(options: &Options) -> Result<Facts> {
-    let home = fs::canonicalize(env::var_os("HOME").ok_or("HOME is not set")?)?;
+    let home = home()?;
     let path = env::var_os("PATH").unwrap_or_default();
     let shell = env::var_os("SHELL").map(PathBuf::from);
     let program = match options.command.first() {
@@ -35,17 +62,20 @@ pub fn discover(options: &Options) -> Result<Facts> {
         let real = fs::canonicalize(path);
         reads.push(real.map_err(|error| format!("--read {}: {error}", path.display()))?);
     }
-    let mut sockets = Vec::new();
-    for path in &options.sockets {
-        sockets
-            .push(socket(path).map_err(|error| format!("--socket {}: {error}", path.display()))?);
-    }
+    let all = |paths: &[PathBuf]| -> Result<Vec<_>> {
+        let named = |path: &PathBuf| {
+            socket(path).map_err(|error| format!("--socket {}: {error}", path.display()).into())
+        };
+        paths.iter().map(named).collect()
+    };
+    let (sockets, environment_sockets) =
+        (all(&options.sockets)?, all(&options.environment.sockets)?);
     let here = env::current_dir()?;
     let start = here.canonicalize()?;
     if [&home, &program, &start]
         .into_iter()
         .chain(&reads)
-        .chain(sockets.iter().map(|s| &s.path))
+        .chain(sockets.iter().chain(&environment_sockets).map(|s| &s.path))
         .any(|path| path.to_str().is_none())
     {
         return Err("a path is not UTF-8".into());
@@ -63,6 +93,8 @@ pub fn discover(options: &Options) -> Result<Facts> {
         system: tools,
         reads,
         sockets,
+        environment_sockets,
+        options: options_place(&home)?,
         rustup: Some(home.join(".rustup")).filter(|path| path.is_dir()),
         shell,
         env: env::vars_os().collect(),
@@ -72,7 +104,7 @@ pub fn discover(options: &Options) -> Result<Facts> {
     })
 }
 
-fn socket(path: &Path) -> Result<Socket> {
+fn socket(path: &Path) -> Result<Followed> {
     let socket = follow(path)?;
     // On Linux a file or folder would be opened to the sandbox as a socket is.
     if !fs::symlink_metadata(&socket.path)?.file_type().is_socket() {
@@ -82,7 +114,7 @@ fn socket(path: &Path) -> Result<Socket> {
 }
 
 /// Goes along a path as the system does, and remembers the links on the way.
-fn follow(path: &Path) -> io::Result<Socket> {
+fn follow(path: &Path) -> io::Result<Followed> {
     const MOST_LINKS: usize = 40; // as on Linux, which also ends a circle
     let (mut at, mut left, mut links) = (env::current_dir()?, path.to_path_buf(), Vec::new());
     loop {
@@ -109,7 +141,7 @@ fn follow(path: &Path) -> io::Result<Socket> {
         }
         left = after;
     }
-    Ok(Socket { path: at.canonicalize()?, links })
+    Ok(Followed { path: at.canonicalize()?, links })
 }
 
 fn on_path(program: &Path) -> Option<PathBuf> {

@@ -4,6 +4,9 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// Where the user's own options are, in their home.
+pub const OPTIONS_FILE: &str = ".fsb/options";
+
 /// What the user asked for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
@@ -11,14 +14,37 @@ pub struct Options {
     pub only_listed: bool,
     pub dry_run: bool,
     pub help: bool,
+    pub version: bool,
     pub local_servers: LocalServers,
     /// Domains to allow beside the usual ones.
     pub domains: Vec<String>,
     pub reads: Vec<PathBuf>,
     pub sockets: Vec<PathBuf>,
     pub env: Vec<String>,
+    /// What the environment can add, by the user's file.
+    pub may: May,
+    pub environment: Environment,
     /// Empty for a terminal.
     pub command: Vec<OsString>,
+}
+
+/// What allows more, and can still be added by the environment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct May {
+    /// Folders with sockets, as the file names them. A link in one is not followed, so a
+    /// folder that is swapped for a link allows nothing.
+    pub sockets: Vec<PathBuf>,
+    /// Names of variables.
+    pub env: Vec<String>,
+}
+
+/// What the environment added.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Environment {
+    /// Apart from the user's own, as these have to be in a folder of `May::sockets`.
+    pub sockets: Vec<PathBuf>,
+    /// Each option as it was given, to show.
+    pub lines: Vec<String>,
 }
 
 /// What is true of this machine and project. Found by looking, without judging.
@@ -38,7 +64,11 @@ pub struct Facts {
     /// The paths of `Options::reads`, with links followed.
     pub reads: Vec<PathBuf>,
     /// The sockets of `Options::sockets`.
-    pub sockets: Vec<Socket>,
+    pub sockets: Vec<Followed>,
+    /// Those of `Environment::sockets`.
+    pub environment_sockets: Vec<Followed>,
+    /// Where the user's options are, or would be.
+    pub options: Followed,
     pub rustup: Option<PathBuf>,
     pub shell: PathBuf,
     pub env: BTreeMap<OsString, OsString>,
@@ -48,9 +78,9 @@ pub struct Facts {
     pub busy_ports: Vec<u16>,
 }
 
-/// A Unix socket outside.
+/// Something outside that a path led to.
 #[derive(Clone, Default)]
-pub struct Socket {
+pub struct Followed {
     /// Where it is, with links followed.
     pub path: PathBuf,
     /// Each link that was followed to get there.

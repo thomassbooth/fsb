@@ -4,7 +4,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Access, Facts, LocalServers, Network, Options, Policy, Result, Sites, Workspace, protected,
+    Access, Facts, Followed, LocalServers, Network, OPTIONS_FILE, Options, Policy, Result, Sites,
+    Workspace, one_line, protected,
 };
 
 const DOMAINS: &[&str] = &[
@@ -73,7 +74,20 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
                 .into(),
         );
     }
-    let sockets = sockets(facts, &own)?;
+    for line in &options.environment.lines {
+        notes.push(format!("FSB_OPTIONS in the environment added {line}"));
+    }
+    let written = written(facts, &own);
+    if let Some((path, folder)) = passes(&facts.options, &written) {
+        return Err(format!(
+            "a sandbox can write to {}, and the file with your options has its place in it, at \
+             {}. Keep that file, and what it is a link to, somewhere else",
+            folder.display(),
+            path.display()
+        )
+        .into());
+    }
+    let sockets = sockets(options, facts, &written)?;
     for path in &sockets {
         notes.push(format!(
             "the sandbox can connect to {}: whatever listens there decides what the sandbox may do",
@@ -112,28 +126,49 @@ fn project(facts: &Facts) -> &Path {
     }
 }
 
-/// The sockets that are let in. None may be where a sandbox of this project, or of another,
-/// can write: it could have put a link there that leads its next run to any other socket.
-fn sockets(facts: &Facts, own: &Path) -> Result<Vec<PathBuf>> {
-    let projects = own.join("projects");
+/// Where a sandbox of this project, or of another, can write. What it leaves there must not
+/// decide what its next run may do.
+fn written(facts: &Facts, own: &Path) -> Vec<PathBuf> {
     let root = facts.git.as_ref().map_or(&facts.start, |git| &git.root);
-    let written: Vec<&Path> = [&projects, project(facts), root]
+    [own.join("projects"), project(facts).into(), root.clone()]
         .into_iter()
         // No sandbox is ever given the folder around your home: see `workspace`.
         .filter(|folder| !facts.home.starts_with(folder))
-        .collect();
+        .collect()
+}
+
+/// The first place on the way to something that is in one of the folders.
+fn passes<'a>(to: &'a Followed, folders: &'a [PathBuf]) -> Option<(&'a Path, &'a Path)> {
+    to.links.iter().chain([&to.path]).find_map(|path| {
+        let folder = folders.iter().find(|folder| path.starts_with(folder))?;
+        Some((path.as_path(), folder.as_path()))
+    })
+}
+
+/// The sockets that are let in. None may be where a sandbox can write: it could have put a
+/// link there that leads its next run to any other socket.
+fn sockets(options: &Options, facts: &Facts, written: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    for Followed { path, .. } in &facts.environment_sockets {
+        // By where it really is, so no link leads out of the folder.
+        if !options.may.sockets.iter().any(|folder| path.starts_with(folder)) {
+            return Err(format!(
+                "FSB_OPTIONS may not add --socket for {}: ~/{OPTIONS_FILE} has no line \"may \
+                 --socket FOLDER\" for a folder that it is in, with links followed",
+                one_line(&path.to_string_lossy())
+            )
+            .into());
+        }
+    }
     let mut sockets = Vec::new();
-    for socket in &facts.sockets {
-        for path in socket.links.iter().chain([&socket.path]) {
-            if let Some(folder) = written.iter().find(|folder| path.starts_with(folder)) {
-                return Err(format!(
-                    "--socket {}: a sandbox can write to {}, so it could lead to another \
-                     socket. Use one that is somewhere else",
-                    path.display(),
-                    folder.display()
-                )
-                .into());
-            }
+    for socket in facts.sockets.iter().chain(&facts.environment_sockets) {
+        if let Some((path, folder)) = passes(socket, written) {
+            return Err(format!(
+                "--socket {}: a sandbox can write to {}, so it could lead to another socket. Use \
+                 one that is somewhere else",
+                path.display(),
+                folder.display()
+            )
+            .into());
         }
         if !sockets.contains(&socket.path) {
             sockets.push(socket.path.clone());
@@ -237,7 +272,7 @@ fn env(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Git, Socket};
+    use super::super::Git;
     use super::*;
 
     fn options() -> Options {
@@ -441,7 +476,8 @@ mod tests {
                     }
                     is(home.join("a").to_str().unwrap(), true);
                     let other = home.parent().unwrap().with_file_name("other-1/home");
-                    let own = [setup, state, other].map(|path| path.join("a"));
+                    let file = setup.with_file_name("options");
+                    let own = [setup, state, other, file].map(|path| path.join("a"));
                     let cloned = policy(&Options { clone: true, ..options() }, &facts).files;
                     for files in [&files, &cloned] {
                         for path in ["/home/me/.ssh/id", "/etc/a"] {
@@ -492,7 +528,7 @@ mod tests {
                 for links in [vec![], vec![a], vec![a, b]] {
                     let passed = links.iter().chain([&path]);
                     let safe = passed.clone().all(|place| outside.contains(place));
-                    let socket = Socket {
+                    let socket = Followed {
                         path: path.into(),
                         links: links.iter().map(PathBuf::from).collect(),
                     };
@@ -514,6 +550,45 @@ mod tests {
         }
     }
 
+    /// As one run could then decide what the next may do.
+    #[test]
+    fn does_not_start_where_a_sandbox_can_write_the_users_options() {
+        let home = "/home/me/.fsb/options";
+        for (root, git) in LAYOUTS {
+            for (path, link, safe) in [
+                (home, None, true),
+                ("/home/me/other/options", Some(home), true),
+                (&*format!("{root}/options"), Some(home), false),
+                ("/srv/options", Some(&*format!("{root}/options")), false),
+                ("/home/me/.fsb/projects/other-1/home/options", Some(home), false),
+            ] {
+                let facts = Facts {
+                    start: root.into(),
+                    options: Followed {
+                        path: path.into(),
+                        links: link.iter().map(PathBuf::from).collect(),
+                    },
+                    git: git.map(|(dir, common_dir)| Git {
+                        root: root.into(),
+                        dir: dir.into(),
+                        common_dir: common_dir.into(),
+                        ..Default::default()
+                    }),
+                    ..facts()
+                };
+                let built = build(&options(), &facts, Path::new("/run"));
+                assert_eq!(built.is_ok(), safe, "{root} {path} {link:?}");
+            }
+        }
+        let facts = Facts {
+            start: "/home/me/.fsb".into(),
+            git: None,
+            options: Followed { path: home.into(), links: vec![] },
+            ..facts()
+        };
+        assert!(build(&options(), &facts, Path::new("/run")).is_err());
+    }
+
     /// Settings kept in a repository at the home are no reason to refuse all sockets there.
     #[test]
     fn a_clone_of_the_home_itself_can_have_a_socket_in_it() {
@@ -521,7 +596,7 @@ mod tests {
         let git = facts.git.as_mut().unwrap();
         (git.root, git.dir) = ("/home/me".into(), "/home/me/.git".into());
         git.common_dir = git.dir.clone();
-        facts.sockets = vec![Socket { path: "/home/me/run/s".into(), links: vec![] }];
+        facts.sockets = vec![Followed { path: "/home/me/run/s".into(), links: vec![] }];
         let cloning = Options { clone: true, ..options() };
         assert_eq!(policy(&cloning, &facts).sockets, [Path::new("/home/me/run/s")]);
     }

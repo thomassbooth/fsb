@@ -36,7 +36,7 @@ impl Repo {
     /// Not with your own home: your setup would be in each test, and the tests in your ~/.fsb.
     pub fn fsb(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fsb"));
-        command.current_dir(&self.0).env("HOME", self.home());
+        command.current_dir(&self.0).env("HOME", self.home()).env_remove("FSB_OPTIONS");
         command
     }
 

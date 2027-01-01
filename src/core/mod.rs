@@ -11,7 +11,9 @@ mod protected;
 pub use build::{build, project_name};
 pub use capabilities::{Capabilities, Support, compare};
 pub use error::Result;
+#[cfg(test)]
+pub use policy::May;
 pub use policy::{
-    Access, Facts, Git, LocalServers, Network, Options, Policy, Sites, Socket, Workspace, one_line,
-    write_line,
+    Access, Facts, Followed, Git, LocalServers, Network, OPTIONS_FILE, Options, Policy, Sites,
+    Workspace, one_line, write_line,
 };

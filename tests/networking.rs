@@ -155,6 +155,55 @@ attempt('swapped', other)
     assert!(shown.contains("whatever listens there decides"), "{shown}");
 }
 
+/// A `.env` that the last run wrote can set the environment.
+#[test]
+fn the_environment_adds_only_what_the_users_file_lets_it() {
+    let repo = Repo::new("added");
+    let folder = repo.home().join("run");
+    std::fs::create_dir_all(repo.home().join(".fsb")).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    let [open, other, out] = [folder.join("open"), repo.home().join("other"), folder.join("out")];
+    answering(&open);
+    answering(&other);
+    std::os::unix::fs::symlink(&other, &out).unwrap();
+    std::fs::write(
+        repo.0.join("connect.py"),
+        "import os, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1])
+print('STARTED', s.recv(9).decode(), os.environ.get('FSB_TEST_SECRET'))
+",
+    )
+    .unwrap();
+    let run = |added: &str| {
+        let script = format!("echo STARTED; python3 connect.py '{}'", open.display());
+        let mut fsb = repo.fsb();
+        fsb.env("FSB_OPTIONS", added).env("FSB_TEST_SECRET", "passed");
+        fsb.args(["--", "sh", "-c", &script]).output().unwrap()
+    };
+    let [open_it, other_it, out_it] =
+        [&open, &other, &out].map(|path| format!("--socket {}", path.display()));
+    let secret = "--env FSB_TEST_SECRET";
+    let refused = |added: &str| {
+        let out = run(added);
+        let shown = text(&out);
+        assert!(!out.status.success() && !shown.contains("STARTED"), "{added}: {shown}");
+        assert!(shown.contains("FSB_OPTIONS may not add"), "{added}: {shown}");
+    };
+    for added in [&*open_it, secret] {
+        refused(added);
+    }
+    let file = "may --socket ~/run\nmay --env FSB_TEST_SECRET\n";
+    std::fs::write(repo.home().join(".fsb/options"), file).unwrap();
+    let shown = text(&run(&format!("{open_it}\n{secret}")));
+    assert!(shown.contains("STARTED answer passed"), "{shown}");
+    for line in [&*open_it, secret] {
+        assert!(shown.contains(&format!("FSB_OPTIONS in the environment added {line}")), "{shown}");
+    }
+    for added in [&*other_it, &*out_it] {
+        refused(added);
+    }
+}
+
 /// What one run leaves must not open more to the next.
 #[test]
 fn a_link_that_the_sandbox_made_leads_to_no_socket() {

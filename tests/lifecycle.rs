@@ -112,6 +112,20 @@ fn a_dry_run_shows_the_policy_and_runs_nothing() {
 }
 
 #[test]
+fn a_mistake_in_the_users_options_stops_a_run_but_not_help() {
+    let repo = Repo::new("mistake");
+    fs::create_dir(repo.home().join(".fsb")).unwrap();
+    fs::write(repo.home().join(".fsb/options"), "--clone\n--nonsense\n").unwrap();
+    let fsb = |options: &[&str]| repo.sh_with(options, "echo STARTED");
+    let out = fsb(&[]);
+    assert!(!out.status.success() && !text(&out).contains("STARTED"), "{}", text(&out));
+    assert!(text(&out).contains("line 2: unknown option --nonsense"), "{}", text(&out));
+    let version = format!("fsb {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(text(&fsb(&["--version"])), version);
+    assert!(text(&fsb(&["--help"])).starts_with("usage: fsb"));
+}
+
+#[test]
 fn a_dry_run_shows_the_folder_of_the_next_run_and_makes_none() {
     let repo = Repo::new("next");
     let fsb = |options: &[&str]| text(&repo.sh_with(options, "echo \"$TMPDIR\""));

@@ -8,7 +8,7 @@ mod system;
 #[path = "macos/mod.rs"]
 mod system;
 
-pub use facts::discover;
+pub use facts::{discover, home, options};
 pub use networks::{Local, networks};
 pub use system::cache_dir;
 pub use system::detection::capabilities;

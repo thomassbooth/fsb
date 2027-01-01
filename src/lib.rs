@@ -7,13 +7,13 @@ mod execution;
 mod git;
 mod platform;
 
-use std::env;
+use std::env::{self, VarError};
 use std::fs::File;
 use std::io::Read;
 use std::process::ExitCode;
 
 use backend::Backend;
-use core::Result;
+use core::{Options, Result};
 use execution::RunDir;
 
 /// The whole program. It is no library for others yet: it forks, and handles the signals
@@ -30,12 +30,27 @@ pub fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode> {
-    let options = cli::parse(env::args_os().skip(1))?;
+    let args = || env::args_os().skip(1);
+    // These two work whatever is wrong with the user's file.
+    let options = cli::parse(args(), Options::default())?;
     if options.help {
         print!("{}", cli::USAGE);
         return Ok(ExitCode::SUCCESS);
     }
+    if options.version {
+        println!("fsb {}", env!("CARGO_PKG_VERSION"));
+        return Ok(ExitCode::SUCCESS);
+    }
     close_inherited_files();
+    let home = platform::home()?;
+    let options = cli::parse(args(), cli::file(&platform::options(&home)?, &home)?)?;
+    let options = match env::var(cli::VARIABLE) {
+        Ok(text) => cli::environment(options, &text)?,
+        Err(VarError::NotPresent) => options,
+        Err(VarError::NotUnicode(_)) => {
+            return Err(format!("{} is not UTF-8", cli::VARIABLE).into());
+        }
+    };
     let facts = platform::discover(&options)?;
     let (id, cache) = (random_id()?, platform::cache_dir(&facts.home));
     let repo = facts.git.as_ref().map(|git| git.root.as_path());

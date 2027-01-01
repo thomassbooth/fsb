@@ -92,6 +92,37 @@ Before each run, fsb copies to the home what is new or changed there, and remove
 have taken out. Copy only what you trust and every project may read. Leave out logins, and
 all of a folder such as `~/.claude`: your conversations from other projects are in it.
 
+### Options for every run
+
+Options that you always want go in `~/.fsb/options`, one on each line, written as on the
+command line but without quotes. The sandbox cannot change that file. For example:
+
+    # Lines like this one are left out.
+    --allow api.anthropic.com
+    --read ~/fonts
+
+A path in it begins with `/` or `~/`. The command line adds to these options, and cannot take
+one back. `--help` and `--version` cannot be in the file.
+
+The variable `FSB_OPTIONS` can hold options in the same way, one on each line, for a program
+that starts fsb for you. Something in the project may have set it, such as a `.env` that the
+last run wrote, so **it is trusted less**:
+
+- It can allow less: `--clone`, `--only-listed` and `--allow DOMAIN`. If your file or the
+  command line allow only listed sites already, it cannot add one.
+- It can add a socket or a variable if a line in your file lets it:
+
+      may --socket ~/gates
+      may --env EDITOR
+
+  The first is for each socket in that folder, and the second for that one variable. Write the
+  folder with links followed, such as `/private/tmp` on macOS and not `/tmp`. A link in it that
+  leads to a socket somewhere else is refused.
+- With anything else in it, fsb does not start. At each run fsb says what it added.
+
+fsb does not start either where a sandbox could change `~/.fsb/options`, such as in a project
+that your file is a link into.
+
 ### The network
 
 fsb sets `HTTP_PROXY` and `HTTPS_PROXY`, which most tools go by: curl, git over HTTPS, npm,
@@ -125,6 +156,8 @@ which socket is open.
   as the sandbox could have left that link for your next run.
 - On Linux, one that is made anew during the run is out of reach until the next run.
 
+To have any of these in every run, see [options for every run](#options-for-every-run).
+
 For something stricter:
 
 - `--clone` works in a clone, and brings changes back as a branch, `fsb/<id>`. Your
@@ -152,6 +185,8 @@ The first four are there once each, and the others any number of times. In each 
 backslash is shown as `\\`, and a character that could end the line or upset a terminal as `\n`
 or `\u{1b}`. The other kinds are for people, and can change. Skip those you do not know. If
 fsb would not start, it prints the reason to standard error and exits with 125.
+
+`--version` prints `fsb` and the version, whatever is in your options.
 
 ## On Linux
 
