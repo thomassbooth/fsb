@@ -8,7 +8,9 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, ExitStatus};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use super::foreground;
 use super::keeper::{self, Plan};
@@ -22,6 +24,11 @@ use crate::wire::{self, Frame, Kind, Wire, unpack};
 /// Where signals sent to fsb go: to a group of processes, or to the keeper.
 static GROUP: AtomicI32 = AtomicI32::new(0);
 static KEEPER: AtomicI32 = AtomicI32::new(-1);
+static HAS_ENDED: AtomicBool = AtomicBool::new(false);
+
+/// How long a command may go on once its terminal is gone, to save what it has. Then it is
+/// ended, and if that does not help, fsb ends, which ends it from outside.
+const GRACE: Duration = Duration::from_secs(3);
 
 /// Starts a run with its first command. With a `terminal`, the command gets that one.
 pub fn start<B: SandboxBackend>(plan: Plan, terminal: Option<OwnTerminal>) -> Result<ExitCode> {
@@ -85,9 +92,11 @@ fn run<B: SandboxBackend>(
         true => follow(&wire, relayed),
         false => start_here(&wire, &frame, relayed, own.as_ref()),
     };
+    HAS_ENDED.store(true, Ordering::SeqCst);
     // Puts the terminal back, for what there is to say now.
     drop(own);
-    KEEPER.store(-1, Ordering::SeqCst);
+    // The keeper may still bring back work. A signal is for that from here on.
+    KEEPER.store(wire.fd(), Ordering::SeqCst);
     while let Ok(Some(frame)) = wire.receive() {
         if frame.kind == Kind::Done {
             for note in unpack(frame.field(0)).unwrap_or_default() {
@@ -197,7 +206,9 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// Passes signals sent to fsb on to its command.
+/// Passes signals sent to fsb on to its command, and sees to it that the command ends with the
+/// terminal. It may ignore that it is told so, or not be told, as on Linux it can have the
+/// terminal to itself.
 fn forward_signals() {
     extern "C" fn forward(signal: libc::c_int) {
         let (group, keeper) = (GROUP.load(Ordering::SeqCst), KEEPER.load(Ordering::SeqCst));
@@ -211,8 +222,36 @@ fn forward_signals() {
             }
         }
     }
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+    let [_, _, hangup] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].map(|signal| {
         // SAFETY: forward is async-signal-safe.
-        unsafe { libc::signal(signal, forward as *const () as libc::sighandler_t) };
+        unsafe { libc::signal(signal, forward as *const () as libc::sighandler_t) }
+    });
+    if hangup == libc::SIG_IGN {
+        // Who starts fsb with `nohup` wants it to go on, and its command too, which has this
+        // from here.
+        // SAFETY: takes plain values.
+        unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+    } else if let Some(terminal) = (0..3).find(|fd| is_terminal(*fd)) {
+        thread::spawn(move || {
+            wait_until_gone(terminal);
+            for end in [|| forward(libc::SIGKILL), || std::process::exit(128 + libc::SIGHUP)] {
+                thread::sleep(GRACE);
+                if HAS_ENDED.load(Ordering::SeqCst) {
+                    return; // what is done at the end has a limit of its own
+                }
+                end();
+            }
+        });
+    }
+}
+
+/// Returns once nobody is at the other end of a terminal.
+fn wait_until_gone(terminal: RawFd) {
+    // macOS tells only who asks for it.
+    let mut polled = [wire::poll_for(terminal, libc::POLLHUP)];
+    while polled[0].revents & (libc::POLLHUP | libc::POLLERR) == 0 {
+        if polled[0].revents != 0 || wire::wait(&mut polled, None).is_err() {
+            return thread::park(); // it cannot be told here
+        }
     }
 }

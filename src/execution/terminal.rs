@@ -105,15 +105,14 @@ impl Terminal {
         thread::spawn(move || {
             let mut buffer = [0; 16 * 1024];
             while let Ok(count @ 1..) = master.read(&mut buffer) {
-                let written = if to_stdout {
+                // Goes on if the window was closed: on macOS a process cannot end before what
+                // it wrote to its terminal is read.
+                let _ = if to_stdout {
                     let mut out = io::stdout().lock();
                     out.write_all(&buffer[..count]).and_then(|()| out.flush())
                 } else {
                     io::stderr().write_all(&buffer[..count])
                 };
-                if written.is_err() {
-                    break;
-                }
             }
             let _ = finished.send(());
             // Keep the descriptor open: the resize handler still refers to it.
