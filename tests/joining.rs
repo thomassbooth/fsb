@@ -299,18 +299,60 @@ fn a_join_as_the_run_ends_starts_nothing() {
     let mut late = repo.fsb();
     late.args(["--join", "one", "--", "touch", "ran"]).stderr(Stdio::piped());
     let mut late = late.spawn().unwrap();
-    drop(first.input.take());
-    // Both have said what they want, and wait.
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!((late.try_wait().unwrap(), first.fsb.try_wait().unwrap()), (None, None));
+    soon("the second is connected", || is_connected(late.id()));
+    // All that it had is closed once it was waited for, so the keeper has that to hear.
+    first.fsb.kill().unwrap();
+    first.fsb.wait().unwrap();
+    assert_eq!(late.try_wait().unwrap(), None);
     signal("-CONT", &keeper);
     let mut why = String::new();
     late.stderr.take().unwrap().read_to_string(&mut why).unwrap();
     assert_eq!(late.wait().unwrap().code(), Some(125), "{why}");
     assert!(why.contains("the run ended before"), "{why}");
-    first.fsb.wait().unwrap();
     assert!(!repo.0.join("ran").exists());
     all_is_over(&repo);
+}
+
+/// Whether an fsb is connected to a keeper, also if the keeper has not noticed yet. What it has
+/// from whoever started the tests does not count.
+fn is_connected(pid: u32) -> bool {
+    let inherited = connections(std::process::id());
+    connections(pid).iter().any(|one| !inherited.contains(one))
+}
+
+/// A name for each Unix socket of a process that is connected.
+fn connections(pid: u32) -> Vec<String> {
+    if cfg!(target_os = "linux") {
+        let all = fs::read_to_string("/proc/net/unix").unwrap();
+        let words = all.lines().map(|line| line.split_whitespace().collect::<Vec<_>>());
+        let connected = words.filter(|words| words.len() > 6 && words[5] == "03");
+        let connected: Vec<_> = connected.map(|words| format!("socket:[{}]", words[6])).collect();
+        let files = fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().flatten();
+        let names =
+            files.filter_map(|file| fs::read_link(file.path()).ok()?.to_str().map(Into::into));
+        return names.filter(|name| connected.contains(name)).collect();
+    }
+    let args = ["-a", "-U", "-p", &pid.to_string(), "-Fn"];
+    let out = Command::new("/usr/sbin/lsof").args(args).output().unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    // It says `->(none)` of one that is not connected yet.
+    out.lines().filter(|line| line.starts_with("n->0x")).map(Into::into).collect()
+}
+
+/// A command ends in its own way as its window is closed, and then there is something to say.
+#[test]
+fn what_cannot_be_said_does_not_change_the_exit_status() {
+    for options in [&["--clone"][..], &["--clone", "--own-terminal"]] {
+        let repo = Repo::new(&format!("unsaid-{}", options.len()));
+        let mut window = Window::open();
+        let script =
+            "trap 'exit 4' HUP; echo work > made; echo ready; while :; do sleep 0.05; done";
+        let mut child = window.start(&repo, &[options, &["--", "sh", "-c", script]].concat());
+        window.wait_for("ready");
+        drop(window);
+        assert_eq!(child.wait().unwrap().code(), Some(4), "{options:?}");
+        assert!(repo.git(&["branch", "--list"]).contains("fsb/"), "{options:?}");
+    }
 }
 
 #[test]
@@ -350,6 +392,22 @@ fn a_join_can_have_the_terminal_that_its_fsb_is_in() {
     all_is_over(&repo);
 }
 
+/// Returns once the part of fsb inside this run is stopped, as a command in it is to do.
+#[cfg(target_os = "linux")]
+fn inside_is_stopped(repo: &Repo) {
+    let all = processes();
+    let is_inside = |pid: &String| {
+        all.iter().any(|(other, _, args)| other == pid && args.starts_with("/fsb-inside"))
+    };
+    // By what it started: other tests have theirs.
+    let tag = repo.0.to_str().unwrap();
+    let mut ours = all.iter().filter(|(_, _, args)| args.contains(tag));
+    let (_, inside, _) = ours.find(|(_, parent, _)| is_inside(parent)).unwrap();
+    soon("the part inside is stopped", || {
+        fs::read_to_string(format!("/proc/{inside}/stat")).unwrap().contains(") T ")
+    });
+}
+
 /// On Linux a part of fsb is inside, among the commands, which can do to it as they like.
 #[test]
 #[cfg(target_os = "linux")]
@@ -364,17 +422,7 @@ fn a_command_that_turns_on_the_part_inside_gains_nothing() {
         );
         assert_eq!(second.line(), "ready");
         if how == "STOP" {
-            // That of this run, by what it started: other tests have theirs.
-            let all = processes();
-            let is_inside = |pid: &String| {
-                all.iter().any(|(other, _, args)| other == pid && args.starts_with("/fsb-inside"))
-            };
-            let tag = repo.0.to_str().unwrap();
-            let mut ours = all.iter().filter(|(_, _, args)| args.contains(tag));
-            let (_, inside, _) = ours.find(|(_, parent, _)| is_inside(parent)).unwrap();
-            soon("the part inside is stopped", || {
-                fs::read_to_string(format!("/proc/{inside}/stat")).unwrap().contains(") T ")
-            });
+            inside_is_stopped(&repo);
             // It no longer does as it is told, so this is up to the keeper.
             for running in [&mut first, &mut second] {
                 running.fsb.kill().unwrap();
@@ -591,7 +639,7 @@ fn a_part_inside_that_does_not_read_holds_nobody_up() {
         "echo ready; pkill -STOP -f ^/fsb-inside; sleep 60",
     );
     assert_eq!(first.line(), "ready");
-    std::thread::sleep(Duration::from_millis(300));
+    inside_is_stopped(&repo);
     let mut late = repo.fsb();
     late.args(["--join", "one", "--", "true"]).args(vec!["x".repeat(100_000); 12]);
     let mut late = late.stderr(Stdio::null()).spawn().unwrap();
@@ -600,5 +648,26 @@ fn a_part_inside_that_does_not_read_holds_nobody_up() {
     soon("the run ends", || names(&repo) == 0);
     let _ = late.kill();
     let _ = late.wait();
+    all_is_over(&repo);
+}
+
+/// After half an order the part inside understands no other, so nobody may be left in the run.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_run_whose_inside_took_half_an_order_ends() {
+    let repo = Repo::new("half");
+    let mut first = Running::spawn(
+        &repo,
+        &["--name", "one"],
+        "echo ready; pkill -STOP -f ^/fsb-inside; sleep 60",
+    );
+    assert_eq!(first.line(), "ready");
+    inside_is_stopped(&repo);
+    let mut late = repo.fsb();
+    late.args(["--join", "one", "--", "true"]).args(vec!["x".repeat(100_000); 12]);
+    let status = late.stderr(Stdio::null()).status().unwrap();
+    assert_eq!(status.code(), Some(125));
+    soon("the run ends, with its first fsb still there", || names(&repo) == 0);
+    assert_eq!(first.fsb.wait().unwrap().code(), Some(137));
     all_is_over(&repo);
 }

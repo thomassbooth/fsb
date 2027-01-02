@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{Repo, text};
-use window::{LIMIT, Window, look_at};
+use window::{LIMIT, Window, look_at, state_of};
 
 #[test]
 fn work_comes_back_as_a_branch() {
@@ -222,9 +222,10 @@ fn what_runs_in_a_terminal_ends_with_it() {
             std::thread::sleep(Duration::from_millis(300));
             ended = length() == before && child.try_wait().unwrap().is_some();
         }
+        let state = if ended { String::new() } else { state_of(child.id()) };
         let _ = child.kill();
         let _ = child.wait();
-        assert!(ended, "it goes on: {name}");
+        assert!(ended, "it goes on: {name}, {} bytes\n{state}", length());
     }
 }
 
