@@ -164,6 +164,7 @@ src/
   platform/          the machine -> Facts and Capabilities; reads, never changes
     facts.rs         the project, its repository, the command
     gitconfig.rs     follows git's config to all that it leads to
+    gitfolder.rs     finds the repository, and whether its git folder is its own
     networks.rs      the networks this machine is part of
     macos/  linux/   tools and paths, and detection.rs
 
@@ -281,6 +282,8 @@ hooks use in turn, which cannot be known.
 Fsb itself runs git outside too, on what a sandbox may have left. In a folder of the project that
 can be a whole repository, config and hooks included. So:
 
+- `platform/gitfolder.rs` checks that the files and the git folder belong together before any rule
+  is made from them. A `.git` can lead to another project, and so can `core.worktree`.
 - `git.rs` allows no way to fetch: git fetches an object that is missing with a program that the
   config names.
 - With `--clone`, what is not committed is looked for with the config of the clone, and without

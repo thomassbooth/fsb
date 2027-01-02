@@ -69,7 +69,9 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
         let root = workspace.root().display();
         notes.push(format!("this terminal can change only {root}. To leave it: exit"));
     }
-    if facts.git.is_none() && !options.clone {
+    if let Some(doubt) = &facts.doubt {
+        notes.push(doubt.clone());
+    } else if facts.git.is_none() && !options.clone {
         notes.push(
             "this is not a git repository. If you want one, run git init first: the sandbox cannot"
                 .into(),
@@ -311,6 +313,7 @@ mod tests {
             start: "/home/me/app/src".into(),
             program: "/usr/bin/tool".into(),
             runs: "/home/me/.fsb/runs".into(),
+            doubt: None,
             git: Some(Git {
                 root: "/home/me/app".into(),
                 dir: "/home/me/app/.git".into(),

@@ -1,6 +1,7 @@
 //! Looks at this machine and project. It reads, and changes nothing.
 mod facts;
 mod gitconfig;
+mod gitfolder;
 mod networks;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]

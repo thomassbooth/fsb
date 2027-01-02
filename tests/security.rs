@@ -192,6 +192,24 @@ fn a_repository_without_a_git_folder_runs_nothing_at_the_next_start() {
     assert!(!mark.exists(), "fsb ran it outside: {}", text(&next));
 }
 
+#[test]
+fn a_repository_without_a_git_folder_opens_no_other_project() {
+    let (folder, other) = (plain("bare-here"), Repo::new("bare-other"));
+    let diary = other.0.join("diary");
+    fs::write(&diary, "mine").unwrap();
+    let out = folder.sh_with(
+        &[],
+        &format!(
+            "mkdir objects refs && echo ref: refs/heads/main > HEAD && \
+             printf '[core]\\n\\trepositoryformatversion = 0\\n\\tworktree = {}\\n' > config && echo done",
+            other.0.display()
+        ),
+    );
+    assert!(text(&out).contains("done"), "{}", text(&out));
+    let next = folder.sh_with(&[], &format!("echo stolen > '{}'", diary.display()));
+    assert_eq!(fs::read_to_string(&diary).unwrap(), "mine", "{}", text(&next));
+}
+
 /// A program that starts fsb may ask about a folder that someone in the sandbox names.
 #[test]
 fn a_repository_in_the_project_runs_nothing_when_fsb_is_asked_about_it() {
@@ -251,6 +269,66 @@ fn a_clone_runs_nothing_of_a_repository_that_the_sandbox_made() {
         assert!(!mark.exists(), "{}{}", text(&out), fs::read_to_string(&mark).unwrap());
         assert!(text(&out).contains("changes are on branch"), "{folder:?}: {}", text(&out));
     }
+}
+
+/// A folder names its git folder in several ways, and each can name that of another project.
+#[test]
+fn a_repository_that_names_the_git_folder_of_another_does_not_open_it() {
+    let other = Repo::new("named-other");
+    other.git(&["worktree", "add", "-q", "tree", "-b", "topic"]);
+    let git = other.0.join(".git");
+    let named = git.display();
+    for (number, lead) in [
+        format!("mkdir x; echo 'gitdir: {named}' > x/.git"),
+        format!("mkdir x; echo 'gitdir: {named}/worktrees/tree' > x/.git"),
+        format!("mkdir x; ln -s '{named}' x/.git"),
+        format!("mkdir x; ln -s '{}/tree/.git' x/.git", other.0.display()),
+        format!("git init -q x; echo '{named}' > x/.git/commondir"),
+        format!("git init -q x; git -C x config core.worktree '{}'", other.0.display()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let repo = Repo::new(&format!("names-{number}"));
+        let out = repo.sh_with(&[], &format!("{lead}; echo done"));
+        assert!(text(&out).contains("done"), "{}", text(&out));
+        let script = format!("echo x > '{named}/stolen'; echo x > '{}/stolen'", other.0.display());
+        let mut next = repo.fsb();
+        next.args(["--", "sh", "-c", &script]).current_dir(repo.0.join("x"));
+        let out = next.output().unwrap();
+        assert!(!git.join("stolen").exists(), "{lead}: {}", text(&out));
+        assert!(!other.0.join("stolen").exists(), "{lead}: {}", text(&out));
+        let asked = repo.fsb().arg("--dry-run").current_dir(repo.0.join("x")).output().unwrap();
+        assert!(text(&asked).contains("taken for a plain folder"), "{lead}: {}", text(&asked));
+    }
+}
+
+/// Those that a user has with the git folder somewhere else are still what they were.
+#[test]
+fn a_git_folder_elsewhere_is_used_if_it_names_the_project() {
+    let (repo, part) = (Repo::new("whole"), Repo::new("part"));
+    let from = part.0.to_str().unwrap();
+    repo.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from, "sub"]);
+    let apart = repo.home().join("apart.git");
+    repo.git(&["init", "-q", "--separate-git-dir", apart.to_str().unwrap(), "apart"]);
+    let commit = "git -c user.name=t -c user.email=t@localhost commit -q --allow-empty -m inside";
+    let run = |folder: &str, told: bool| {
+        let folder = repo.0.join(folder);
+        let mut fsb = repo.fsb();
+        fsb.args(["--", "sh", "-c", commit]).current_dir(&folder);
+        if told {
+            fsb.env("GIT_DIR", &apart).env("GIT_WORK_TREE", &folder);
+        }
+        let out = fsb.output().unwrap();
+        let log = Command::new("git").arg("-C").arg(&folder).args(["log", "--format=%s"]).output();
+        (text(&log.unwrap()).contains("inside"), text(&out))
+    };
+    let (done, out) = run("sub", false);
+    assert!(done, "{out}");
+    let (done, out) = run("apart", false);
+    assert!(!done && out.contains("set GIT_WORK_TREE and GIT_DIR"), "{out}");
+    let (done, out) = run("apart", true);
+    assert!(done, "{out}");
 }
 
 #[test]

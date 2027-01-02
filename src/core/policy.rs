@@ -75,6 +75,8 @@ pub struct Facts {
     pub start: PathBuf,
     /// The repository that is in, if it is in one.
     pub git: Option<Git>,
+    /// Why what git would take for one is not.
+    pub doubt: Option<String>,
     /// What the command's name leads to on the PATH, or the shell.
     pub program: PathBuf,
     /// What must be readable to run that, if it is not one of the system's.

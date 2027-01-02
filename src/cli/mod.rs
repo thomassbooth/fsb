@@ -344,6 +344,7 @@ mod tests {
             start: "/app".into(),
             program: "/bin/sh".into(),
             runs: "/home/me/.fsb/runs".into(),
+            doubt: None,
             git: Some(Git {
                 root: "/app".into(),
                 dir: "/app/.git".into(),

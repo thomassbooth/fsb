@@ -5,6 +5,7 @@ use std::io;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Component, Path, PathBuf};
 
+use super::gitfolder::{self, Found, Repository};
 use super::{gitconfig, system};
 use crate::core::{Facts, Followed, Git, LocalServers, OPTIONS_FILE, Options, Result, program};
 use crate::git::git;
@@ -91,8 +92,10 @@ pub fn discover(options: &Options) -> Result<Facts> {
     } else {
         system::busy_ports()?
     };
+    let (git, doubt) = repository(&start, options.clone)?;
     Ok(Facts {
-        git: repository(&start, options.clone)?,
+        git,
+        doubt,
         start,
         program,
         installed,
@@ -158,24 +161,21 @@ fn on_path(program: &Path) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 
-fn repository(start: &Path, clone: bool) -> Result<Option<Git>> {
-    let Ok(root) = git(start, &["rev-parse", "--show-toplevel"]) else {
-        return Ok(None);
-    };
-    let root = PathBuf::from(root).canonicalize()?;
-    let folder = |what: &str| -> Result<PathBuf> {
-        let path = git(&root, &["rev-parse", "--path-format=absolute", what])?;
-        Ok(PathBuf::from(path).canonicalize()?)
+/// The repository, or why what is there is not taken for one.
+fn repository(start: &Path, clone: bool) -> Result<(Option<Git>, Option<String>)> {
+    let Found { root, dir, common_dir } = match gitfolder::find(start)? {
+        Repository::Found(found) => found,
+        Repository::None => return Ok((None, None)),
+        Repository::Doubtful(why) => return Ok((None, Some(why))),
     };
     let setting = |args: &[&str]| git(&root, &[&["config"], args].concat()).ok();
     let in_head = |inside: &&Path| {
         let path = format!("HEAD:{}", inside.display());
         git(&root, &["cat-file", "-t", &path]).is_ok_and(|kind| kind == "tree")
     };
-    let (dir, common_dir) = (folder("--git-dir")?, folder("--git-common-dir")?);
     // No rule is about them for a clone, which cannot reach the project.
     let leads = if clone { Vec::new() } else { gitconfig::leads(&root, &dir, &common_dir)? };
-    Ok(Some(Git {
+    let git = Git {
         dir,
         common_dir,
         leads,
@@ -184,7 +184,8 @@ fn repository(start: &Path, clone: bool) -> Result<Option<Git>> {
         author_name: setting(&["user.name"]),
         author_email: setting(&["user.email"]),
         root,
-    }))
+    };
+    Ok((Some(git), None))
 }
 
 #[cfg(test)]

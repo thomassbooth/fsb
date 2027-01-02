@@ -72,7 +72,11 @@ It gets this project and the internet, and nothing else of yours.
 - **New repositories:** outside a git repository it cannot make one there, as your
   own git would obey its config. If you want one, run `git init` before fsb. It can make
   them in folders of the project, and fsb names those afterwards: look at their
-  `.git/config` and `.git/hooks` before you use git there.
+  `.git/config` and `.git/hooks` before you use git there. It can also lay out a folder so that
+  git takes it for a repository without a `.git`: fsb does not, and says so at the next start.
+- **A git folder somewhere else:** fsb uses one only if that names the project too, as it does
+  for worktrees and submodules. For others, as `git init --separate-git-dir` makes them, set
+  `GIT_DIR` and `GIT_WORK_TREE`. Else a sandbox could have your next run open another project.
 - **Internet:** any public address, through a proxy that fsb runs. There is no direct way
   out. The proxy does not connect to your machine or to other devices on your network, and
   fsb tells you afterwards what it could not reach. See [the network](#the-network).
