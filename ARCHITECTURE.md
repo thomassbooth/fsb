@@ -278,6 +278,15 @@ link cannot be kept, so fsb does not start if one of them is among the project's
 Aliases are left out, as they run only when the user types one. So is what those programs and
 hooks use in turn, which cannot be known.
 
+Fsb itself runs git outside too, on what a sandbox may have left. In a folder of the project that
+can be a whole repository, config and hooks included. So:
+
+- `git.rs` allows no way to fetch: git fetches an object that is missing with a program that the
+  config names.
+- With `--clone`, what is not committed is looked for with the config of the clone, and without
+  asking the repositories within. The work comes back with `index-pack` and `update-ref`, without
+  hooks, as a fetch would go on to those.
+
 ## Homes
 
 Each project has a home, so what a bad package or skill leaves in one does not run in

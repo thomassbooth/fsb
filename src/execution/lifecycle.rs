@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -169,7 +169,8 @@ impl<B: SandboxBackend> Sandbox<B> {
                 &["commit", "--no-verify", "-qm", "Uncommitted work from sandbox"],
             )?;
         }
-        if self.sandboxed_git(waiting, &["rev-parse", "HEAD"])? == base {
+        let head = self.sandboxed_git(waiting, &["rev-parse", "HEAD"])?;
+        if head == base {
             return Ok(None);
         }
         let bundle = self.dir.path().join("work.bundle");
@@ -182,19 +183,20 @@ impl<B: SandboxBackend> Sandbox<B> {
             return Err("the sandbox replaced its bundle".into());
         }
         let branch = format!("fsb/{}", self.id);
+        // Not with a fetch, which goes on to the repositories in this one, and runs programs that
+        // their config names.
+        let strictly = ["index-pack", "--stdin", "--fix-thin", "--strict"];
+        git_outside(waiting, repo, &strictly, pack_of(&bundle)?.into())?;
+        if head.is_empty() || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("the sandbox names no commit".into());
+        }
+        // Your hooks would run with what the sandbox made, and there can be some of its own.
+        let (no_hooks, made) = ("core.hooksPath=/dev/null", format!("refs/heads/{branch}"));
         git_outside(
             waiting,
             repo,
-            &[
-                "-c",
-                "fetch.fsckObjects=true",
-                "fetch",
-                "-q",
-                "--no-tags",
-                "--no-write-fetch-head",
-                bundle_text,
-                &format!("HEAD:refs/heads/{branch}"),
-            ],
+            &["-c", no_hooks, "update-ref", &made, &head, ""],
+            Stdio::null(),
         )?;
         Ok(Some(branch))
     }
@@ -245,11 +247,28 @@ impl<B: SandboxBackend> Sandbox<B> {
     }
 }
 
+/// The pack in a bundle, which comes after some lines of text and an empty one.
+fn pack_of(bundle: &Path) -> Result<fs::File> {
+    const MOST_TEXT: u64 = 1 << 20;
+    let mut file = fs::File::open(bundle)?;
+    let (mut text, mut line) = (BufReader::new((&file).take(MOST_TEXT)), Vec::new());
+    let mut length = 0;
+    while line != b"\n" {
+        line.clear();
+        match text.read_until(b'\n', &mut line)? {
+            0 => return Err("the sandbox made no bundle".into()),
+            read => length += read as u64,
+        }
+    }
+    file.seek(SeekFrom::Start(length))?;
+    Ok(file)
+}
+
 /// Runs git as you on your own repository, which the sandbox has not changed. What it gets
 /// from the sandbox can still keep it busy.
-fn git_outside(waiting: &mut Waiting, repo: &Path, args: &[&str]) -> Result<()> {
+fn git_outside(waiting: &mut Waiting, repo: &Path, args: &[&str], input: Stdio) -> Result<()> {
     let mut command = git::command(repo, args);
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    command.stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = command.spawn()?;
     match waiting.output(&mut child) {
         Ok((status, _)) if status.success() => Ok(()),

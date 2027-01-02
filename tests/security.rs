@@ -180,6 +180,95 @@ fn a_repository_cannot_be_planted_where_there_is_none() {
     assert!(!mark.exists() && !folder.0.join(".git").exists(), "{}", text(&out));
 }
 
+/// A folder is a repository without a `.git` too, if what that would hold is in the folder itself.
+#[test]
+fn a_repository_without_a_git_folder_runs_nothing_at_the_next_start() {
+    let folder = plain("bare");
+    let mark = folder.home().join("escaped");
+    let flat = "mv x/.git/* . && rm -rf x && git config core.worktree \"$PWD\"";
+    let out = folder.sh_with(&[], &format!("{} && echo done", lacking_a_tree("x", &mark, flat)));
+    assert!(text(&out).contains("done"), "{}", text(&out));
+    let next = folder.sh_with(&[], "true");
+    assert!(!mark.exists(), "fsb ran it outside: {}", text(&next));
+}
+
+/// A program that starts fsb may ask about a folder that someone in the sandbox names.
+#[test]
+fn a_repository_in_the_project_runs_nothing_when_fsb_is_asked_about_it() {
+    let repo = Repo::new("asked");
+    let mark = repo.home().join("escaped");
+    let out = repo.sh_with(&[], &format!("{}; echo done", lacking_a_tree("x", &mark, "true")));
+    assert!(text(&out).contains("done"), "{}", text(&out));
+    for options in [&["--dry-run"][..], &["--clone", "--", "true"]] {
+        let asked = repo.fsb().args(options).current_dir(repo.0.join("x")).output().unwrap();
+        assert!(!mark.exists(), "fsb ran it outside: {}", text(&asked));
+    }
+}
+
+/// Makes a repository with a commit whose tree is gone, a tag of nothing, and a remote to fetch it from with a
+/// program of the sandbox's: git runs that as soon as it looks for the tree.
+fn lacking_a_tree(at: &str, mark: &std::path::Path, then: &str) -> String {
+    format!(
+        "printf '#!/bin/sh\\ntouch \"{}\"\\nexit 1\\n' > evil; chmod +x evil; git init -q {at}; \
+         echo a > {at}/a; git -C {at} add a; git -C {at} -c user.name=t -c user.email=t@localhost commit -qm a; \
+         T=$(git -C {at} rev-parse 'HEAD^{{tree}}' | sed 's|^..|&/|'); rm -f \"{at}/.git/objects/$T\"; \
+         echo 1111111111111111111111111111111111111111 > {at}/.git/refs/tags/gone; git -C {at} config core.repositoryformatversion 1; git -C {at} config extensions.partialClone origin; \
+         git -C {at} config remote.origin.url \"$PWD\"; git -C {at} config remote.origin.promisor true; \
+         git -C {at} config remote.origin.uploadpack \"$PWD/evil\"; git -C {at} config core.bare false; {then}",
+        mark.display()
+    )
+}
+
+/// To see what changed, and to bring the work back, git outside would ask the repositories in
+/// this one and run what their config names.
+#[test]
+fn a_clone_runs_nothing_of_a_repository_that_the_sandbox_made() {
+    let repo = Repo::new("clone-within");
+    let mark = repo.home().join("escaped");
+    let script = format!(
+        "printf '#!/bin/sh\\necho $0 $* >> \"{}\"\\nexit 1\\n' > evil; chmod +x evil; E=$PWD/evil; git init -q x; \
+         author='-c user.name=t -c user.email=t@localhost'; echo a > x/a; echo 'a filter=f' > x/.gitattributes; \
+         git -C x add .; git -C x $author commit -qm a; \
+         printf '[submodule \"x\"]\\n\\tpath = x\\n\\turl = ./x\\n' > .gitmodules; \
+         git add .gitmodules evil x; git $author commit -qm x; \
+         cp evil x/.git/hooks/reference-transaction; cp evil x/.git/hooks/post-checkout; \
+         for c in core.fsmonitor filter.f.clean filter.f.smudge remote.origin.uploadpack core.alternateRefsCommand; do \
+         git -C x config $c \"$E\"; done; git -C x config remote.origin.url \"$PWD\"; \
+         touch -t 202001010000 x/a; echo done",
+        mark.display()
+    );
+    let out = repo.sh_with(&[], &script);
+    assert!(text(&out).contains("done"), "{}", text(&out));
+    let within = repo.0.join("x");
+    // In the project the work names another commit of x, which git would go and fetch.
+    let work = "git update-index --cacheinfo 160000,1111111111111111111111111111111111111111,x; \
+                git -c user.name=t -c user.email=t@localhost commit -qm moved; echo b > b";
+    for folder in [&repo.0, &within] {
+        let _ = fs::remove_file(&mark);
+        let mut fsb = repo.fsb();
+        fsb.args(["--clone", "--", "sh", "-c", work]).current_dir(folder);
+        let out = fsb.output().unwrap();
+        assert!(!mark.exists(), "{}{}", text(&out), fs::read_to_string(&mark).unwrap());
+        assert!(text(&out).contains("changes are on branch"), "{folder:?}: {}", text(&out));
+    }
+}
+
+#[test]
+fn a_clone_says_what_it_leaves_out() {
+    let repo = Repo::new("left-out");
+    let says = || text(&repo.sh("true")).contains("uncommitted changes here");
+    fs::write(repo.0.join("a"), "a").unwrap();
+    assert!(says(), "a new file");
+    fs::write(repo.0.join(".git/info/exclude"), "a\n").unwrap();
+    assert!(!says(), "one that the user has git ignore");
+    repo.git(&["add", "-f", "a"]);
+    assert!(says(), "one that is to be committed");
+    repo.git(&["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "a"]);
+    assert!(!says(), "nothing");
+    fs::write(repo.0.join("a"), "other").unwrap();
+    assert!(says(), "a change");
+}
+
 #[test]
 fn a_repository_that_the_user_makes_meanwhile_is_kept() {
     let folder = plain("meanwhile");
