@@ -191,8 +191,9 @@ impl Policy {
 pub enum Workspace {
     /// The user's own folder.
     Live { root: PathBuf },
-    /// A clone of a repository, whose new commits come back as a branch.
-    Clone { repo: PathBuf, base: String, root: PathBuf },
+    /// A clone of a repository, whose new commits come back as a branch. `store` is its git
+    /// folder, or the one that it shares with its worktrees.
+    Clone { repo: PathBuf, store: PathBuf, base: String, root: PathBuf },
     /// An empty folder, as there is no repository to clone.
     Empty { root: PathBuf },
 }

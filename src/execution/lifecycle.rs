@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::borrowed::Borrowed;
 use super::home;
 use super::proxy::{self, Refused};
 use super::room::{Order, Room};
@@ -17,7 +18,6 @@ use super::watchdog::{self, Watchdog};
 use super::workspace::{self, RunDir};
 use crate::backend::{Place, Run, SandboxBackend};
 use crate::core::{Policy, Result, Workspace, one_line};
-use crate::git;
 use crate::processes::Session;
 use crate::say::say;
 use crate::wire::News;
@@ -161,7 +161,12 @@ impl<B: SandboxBackend> Sandbox<B> {
     }
 
     /// Brings the clone's commits back as a branch. None if nothing changed.
-    fn import(&mut self, waiting: &mut Waiting, repo: &Path, base: &str) -> Result<Option<String>> {
+    fn import(
+        &mut self,
+        waiting: &mut Waiting,
+        store: &Path,
+        base: &str,
+    ) -> Result<Option<String>> {
         if !self.sandboxed_git(waiting, &["status", "--porcelain"])?.is_empty() {
             self.sandboxed_git(waiting, &["add", "-A"])?;
             self.sandboxed_git(
@@ -183,21 +188,16 @@ impl<B: SandboxBackend> Sandbox<B> {
             return Err("the sandbox replaced its bundle".into());
         }
         let branch = format!("fsb/{}", self.id);
-        // Not with a fetch, which goes on to the repositories in this one, and runs programs that
-        // their config names.
-        let strictly = ["index-pack", "--stdin", "--fix-thin", "--strict"];
-        git_outside(waiting, repo, &strictly, pack_of(&bundle)?.into())?;
         if head.is_empty() || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("the sandbox names no commit".into());
         }
-        // Your hooks would run with what the sandbox made, and there can be some of its own.
-        let (no_hooks, made) = ("core.hooksPath=/dev/null", format!("refs/heads/{branch}"));
-        git_outside(
-            waiting,
-            repo,
-            &["-c", no_hooks, "update-ref", &made, &head, ""],
-            Stdio::null(),
-        )?;
+        // Not in the repository itself, and not with a fetch, which goes on to those within.
+        let place = self.policy.state.join(format!("git-{}", self.id));
+        let borrowed = Borrowed::make(place, store, base)?;
+        let unpack = borrowed.git(&["index-pack", "--stdin", "--fix-thin", "--strict"]);
+        git_outside(waiting, unpack, pack_of(&bundle)?.into())?;
+        let made = format!("refs/heads/{branch}");
+        git_outside(waiting, borrowed.git(&["update-ref", &made, &head, ""]), Stdio::null())?;
         Ok(Some(branch))
     }
 
@@ -225,7 +225,7 @@ impl<B: SandboxBackend> Sandbox<B> {
             Workspace::Empty { root } => {
                 fs::read_dir(root).map_or(true, |mut files| files.next().is_some())
             }
-            Workspace::Clone { repo, base, .. } => match self.import(waiting, &repo, &base) {
+            Workspace::Clone { store, base, .. } => match self.import(waiting, &store, &base) {
                 Ok(Some(branch)) => {
                     notes.push(format!("changes are on branch {branch}"));
                     false
@@ -264,10 +264,8 @@ fn pack_of(bundle: &Path) -> Result<fs::File> {
     Ok(file)
 }
 
-/// Runs git as you on your own repository, which the sandbox has not changed. What it gets
-/// from the sandbox can still keep it busy.
-fn git_outside(waiting: &mut Waiting, repo: &Path, args: &[&str], input: Stdio) -> Result<()> {
-    let mut command = git::command(repo, args);
+/// Runs git as you, outside the sandbox. What it gets from there can still keep it busy.
+fn git_outside(waiting: &mut Waiting, mut command: Command, input: Stdio) -> Result<()> {
     command.stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = command.spawn()?;
     match waiting.output(&mut child) {

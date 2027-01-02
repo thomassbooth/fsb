@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::symlink;
 use std::process::Command;
 
-use common::{Repo, plain, text};
+use common::{Repo, plain, project_folder, text};
 
 /// What someone could do to have your own git, editor or agent run something.
 const TRAPS: &str = "echo x > \"$C/hooks/post-commit\"; echo x > \"$C/config\"; git config core.fsmonitor x; \
@@ -268,6 +268,66 @@ fn a_clone_runs_nothing_of_a_repository_that_the_sandbox_made() {
         let out = fsb.output().unwrap();
         assert!(!mark.exists(), "{}{}", text(&out), fs::read_to_string(&mark).unwrap());
         assert!(text(&out).contains("changes are on branch"), "{folder:?}: {}", text(&out));
+    }
+}
+
+/// Since 2.54 git also runs hooks that its config names, whatever its folder of hooks is.
+#[test]
+fn a_clone_runs_no_hook_that_the_config_of_a_repository_made_there_names() {
+    let repo = Repo::new("clone-hook");
+    let mark = repo.home().join("escaped");
+    let script = format!(
+        "git init -q x && git -C x -c user.name=t -c user.email=t@localhost commit -q --allow-empty -m a && \
+         for e in reference-transaction post-index-change post-checkout pre-auto-gc update post-update \
+         pre-receive post-receive fsmonitor-watchman; do git -C x config --add hook.mine.event $e; done && \
+         git -C x config hook.mine.command \"touch '{}'; :\" && echo done",
+        mark.display()
+    );
+    let out = repo.sh_with(&[], &script);
+    assert!(text(&out).contains("done"), "{}", text(&out));
+    let work = "echo b > b; git add b; git -c user.name=t -c user.email=t@localhost commit -qm b";
+    let mut fsb = repo.fsb();
+    fsb.args(["--clone", "--", "sh", "-c", work]).current_dir(repo.0.join("x"));
+    let out = fsb.output().unwrap();
+    assert!(text(&out).contains("changes are on branch"), "{}", text(&out));
+    assert!(!mark.exists(), "a hook of the sandbox's ran outside: {}", text(&out));
+}
+
+/// The work is written to the user's repository from one that fsb makes, which has to be like it.
+#[test]
+fn a_clone_brings_work_back_to_each_kind_of_repository() {
+    for (number, kind) in
+        [&["--object-format=sha256"][..], &["--ref-format=reftable"], &["--shared=group"]]
+            .iter()
+            .enumerate()
+    {
+        let repo = plain(&format!("kind-{number}"));
+        let init = Command::new("git").arg("init").args(*kind).arg(&repo.0).output().unwrap();
+        if !init.status.success() {
+            assert!(text(&init).contains("unknown option"), "{}", text(&init));
+            continue;
+        }
+        let author = ["-c", "user.name=t", "-c", "user.email=t@localhost"];
+        repo.git(&[&author[..], &["commit", "-q", "--allow-empty", "-m", "a"]].concat());
+        repo.git(&["pack-refs", "--all"]);
+        repo.git(&["worktree", "add", "-q", "tree", "-b", "topic"]);
+        for folder in [repo.0.clone(), repo.0.join("tree")] {
+            let mut fsb = repo.fsb();
+            fsb.args(["--clone", "--", "sh", "-c", "echo b > b"]).current_dir(folder);
+            let out = text(&fsb.output().unwrap());
+            let branch = out.split("changes are on branch ").nth(1).expect(&out).trim();
+            assert_eq!(repo.git(&["show", &format!("{branch}:b")]), "b\n", "{kind:?}");
+            assert_ne!(repo.git(&["reflog", branch]), "", "{kind:?}");
+            if kind[0].starts_with("--shared") {
+                use std::os::unix::fs::PermissionsExt;
+                let made = repo.0.join(".git/refs/heads").join(branch);
+                assert_eq!(fs::metadata(made).unwrap().permissions().mode() & 0o060, 0o060);
+            }
+        }
+        repo.git(&["fsck", "--strict"]);
+        let state = project_folder(&repo.home(), &repo.0).join("state");
+        let left = fs::read_dir(state).unwrap().flatten();
+        assert_eq!(left.filter(|e| e.file_name().to_string_lossy().starts_with("git-")).count(), 0);
     }
 }
 

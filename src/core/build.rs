@@ -217,7 +217,10 @@ fn workspace(options: &Options, facts: &Facts, dir: &Path) -> Result<(Workspace,
         };
         let base = git.head.clone().ok_or("this repository has no commits to clone yet")?;
         let start = git.start_in_head.as_ref().map_or(root.clone(), |inside| root.join(inside));
-        return Ok((Workspace::Clone { repo: git.root.clone(), base, root }, start));
+        return Ok((
+            Workspace::Clone { repo: git.root.clone(), store: git.common_dir.clone(), base, root },
+            start,
+        ));
     }
     let root = facts.git.as_ref().map_or(&facts.start, |git| &git.root).clone();
     if facts.home.starts_with(&root) {

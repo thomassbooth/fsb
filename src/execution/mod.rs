@@ -1,4 +1,5 @@
 //! Supervises a run, from outside the sandbox.
+mod borrowed;
 mod client;
 mod folder;
 mod foreground;

@@ -174,6 +174,7 @@ src/
     request.rs       what a client asks the keeper for
     runs.rs          the names of runs, and the sockets to join them
     lifecycle.rs     prepares a run, and cleans up
+    borrowed.rs      writes to a repository without going by its config
     waiting.rs       lets git work at the end only while someone waits for it
     room.rs          the keeper's end to the part of fsb inside, on Linux
     foreground.rs    puts a command in front of a terminal
@@ -286,9 +287,12 @@ can be a whole repository, config and hooks included. So:
   is made from them. A `.git` can lead to another project, and so can `core.worktree`.
 - `git.rs` allows no way to fetch: git fetches an object that is missing with a program that the
   config names.
+- `git.rs` asks a repository only questions, with the few commands that run no hook or filter.
 - With `--clone`, what is not committed is looked for with the config of the clone, and without
-  asking the repositories within. The work comes back with `index-pack` and `update-ref`, without
-  hooks, as a fetch would go on to those.
+  asking the repositories within.
+- The work comes back through a repository that fsb makes out of reach of every sandbox, in
+  `execution/borrowed.rs`. It has a config of its own, and the objects and branches of yours. So
+  nothing that the config of yours names can run, also what a later version of git adds to that.
 
 ## Homes
 
