@@ -9,11 +9,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use super::lifecycle::Sandbox;
 use super::request::Request;
 use super::room::{Order, Room};
 use super::runs::Name;
+use super::waiting::Waiting;
 use super::watchdog::{Watchdog, close_all_but};
 use super::workspace::RunDir;
 use crate::backend::SandboxBackend;
@@ -153,10 +155,9 @@ impl<B: SandboxBackend> Keeper<B> {
         for wire in &left {
             let _ = wire.send(Kind::Over, &[&KILLED.to_le_bytes()], &[]);
         }
-        let notes = pack(sandbox.finish());
-        for wire in left.iter().chain(&last) {
-            let _ = wire.send(Kind::Done, &[&notes], &[]);
-        }
+        let mut waiting = Waiting::new(left.into_iter().chain(last).collect(), MOST_AT_THE_END);
+        let notes = pack(sandbox.finish(&mut waiting));
+        waiting.tell(&notes);
     }
 
     fn add(&mut self, wire: Wire, is_in: bool) {
@@ -246,7 +247,7 @@ impl<B: SandboxBackend> Keeper<B> {
                 let _ = member.wire.send(Kind::Go, &[], &[]);
             }
             Kind::Signal => {
-                let known = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+                let known = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGKILL];
                 let signal = frame.number(0).filter(|signal| known.contains(signal));
                 if let (Some(room), Some(signal), true) = (&self.room, signal, member.is_in) {
                     room.signal(number, signal)?;
@@ -274,7 +275,7 @@ impl<B: SandboxBackend> Keeper<B> {
             _ => policy.start.clone(),
         };
         let env = self.sandbox.env_for(&request.env);
-        if let Some(room) = &self.room {
+        if let Some(room) = &mut self.room {
             let [input, output, errors] = &frame.files[..] else {
                 return Err("the command came without its standard streams".into());
             };
@@ -325,6 +326,9 @@ impl<B: SandboxBackend> Keeper<B> {
         }
     }
 }
+
+/// How long git may take to bring back what was done in a clone. Long enough for a big one.
+const MOST_AT_THE_END: Duration = Duration::from_secs(120);
 
 /// The status of a command that was killed, as a shell says it.
 const KILLED: i32 = 128 + libc::SIGKILL;

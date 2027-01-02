@@ -10,6 +10,7 @@ mod request;
 mod room;
 mod runs;
 mod terminal;
+mod waiting;
 mod watchdog;
 mod workspace;
 

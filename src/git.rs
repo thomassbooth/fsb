@@ -4,8 +4,14 @@ use std::process::Command;
 
 use crate::core::Result;
 
+pub fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(args);
+    command
+}
+
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    let output = command(dir, args).output()?;
     if !output.status.success() {
         return Err(
             format!("git {}: {}", args[0], String::from_utf8_lossy(&output.stderr).trim()).into()

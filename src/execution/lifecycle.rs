@@ -2,26 +2,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use super::home;
 use super::proxy::{self, Refused};
 use super::room::{Order, Room};
+use super::waiting::Waiting;
 use super::watchdog::{self, Watchdog};
 use super::workspace::{self, RunDir};
 use crate::backend::{Place, Run, SandboxBackend};
 use crate::core::{Policy, Result, Workspace, one_line};
-use crate::git::git;
+use crate::git;
 use crate::processes::Session;
-use crate::wire::{self, News};
+use crate::wire::News;
 
-/// How much of what git says in the sandbox is read.
-const MAX_OUTPUT: u64 = 1024 * 1024;
+/// Whether a command succeeded, and what it wrote to its two outputs.
+type Output = (bool, [Vec<u8>; 2]);
 
 /// A run without what it has to do with names, or with who asked for it.
 pub struct Sandbox<B> {
@@ -98,15 +99,16 @@ impl<B: SandboxBackend> Sandbox<B> {
     }
 
     /// Runs git on the clone inside the sandbox: its hooks and config are untrusted.
-    fn sandboxed_git(&mut self, args: &[&str]) -> Result<String> {
+    fn sandboxed_git(&mut self, waiting: &mut Waiting, args: &[&str]) -> Result<String> {
         let command: Vec<OsString> = ["git"].iter().chain(args).map(OsString::from).collect();
         let ended = match B::HAS_ROOM {
-            true => self.output_inside(&command),
-            false => self.output(&command),
+            true => self.output_inside(waiting, &command),
+            false => self.output(waiting, &command),
         };
         // Nothing of it may be left when the next one starts, or when the files are read.
         self.watchdog.end_all()?;
-        let (succeeded, output, errors) = ended?;
+        let (succeeded, [output, errors]) =
+            ended.map_err(|why| format!("git {}: {why}", args[0]))?;
         if !succeeded {
             // The sandbox can have a say in it, and this is for a terminal.
             let errors = one_line(String::from_utf8_lossy(&errors).trim());
@@ -115,7 +117,7 @@ impl<B: SandboxBackend> Sandbox<B> {
         Ok(String::from_utf8(output)?.trim_end().to_string())
     }
 
-    fn output(&mut self, command: &[OsString]) -> Result<(bool, Vec<u8>, Vec<u8>)> {
+    fn output(&mut self, waiting: &mut Waiting, command: &[OsString]) -> Result<Output> {
         let locked = self.locked(&Place::default(), command)?;
         let mut command = Command::new(&locked[0]);
         command.args(&locked[1..]).current_dir(self.policy.workspace.root());
@@ -130,12 +132,11 @@ impl<B: SandboxBackend> Sandbox<B> {
         };
         let mut child = command.spawn()?;
         self.watchdog.begin(Session { id: child.id() as i32, is_ours: false })?;
-        let (output, errors) = (child.stdout.take(), child.stderr.take());
-        let (output, errors) = read_both(output, errors);
-        Ok((child.wait()?.success(), output, errors))
+        let (status, output) = waiting.output(&mut child)?;
+        Ok((status.success(), output))
     }
 
-    fn output_inside(&mut self, command: &[OsString]) -> Result<(bool, Vec<u8>, Vec<u8>)> {
+    fn output_inside(&mut self, waiting: &mut Waiting, command: &[OsString]) -> Result<Output> {
         let mut room = self.room()?;
         let (output, out) = io::pipe()?;
         let (errors, err) = io::pipe()?;
@@ -143,11 +144,13 @@ impl<B: SandboxBackend> Sandbox<B> {
         let order = Order { command, env: &self.env(), start: self.policy.workspace.root() };
         room.start(0, &order, [nothing.as_raw_fd(), out.as_raw_fd(), err.as_raw_fd()])?;
         drop((out, err));
-        let (output, errors) = read_both(Some(output), Some(errors));
+        let output = waiting.read([output.into(), errors.into()])?;
         loop {
-            wire::wait(&mut [wire::poll_for(room.fd(), libc::POLLIN)], None)?;
+            if waiting.wait(&[room.fd()], None)? != [true] {
+                continue;
+            }
             match room.news()? {
-                Some(News::Ended(0, status)) => return Ok((status == 0, output, errors)),
+                Some(News::Ended(0, status)) => return Ok((status == 0, output)),
                 Some(News::Failed(0, error)) => {
                     return Err(io::Error::from_raw_os_error(error).into());
                 }
@@ -157,22 +160,29 @@ impl<B: SandboxBackend> Sandbox<B> {
     }
 
     /// Brings the clone's commits back as a branch. None if nothing changed.
-    fn import(&mut self, repo: &Path, base: &str) -> Result<Option<String>> {
-        if !self.sandboxed_git(&["status", "--porcelain"])?.is_empty() {
-            self.sandboxed_git(&["add", "-A"])?;
-            self.sandboxed_git(&["commit", "--no-verify", "-qm", "Uncommitted work from sandbox"])?;
+    fn import(&mut self, waiting: &mut Waiting, repo: &Path, base: &str) -> Result<Option<String>> {
+        if !self.sandboxed_git(waiting, &["status", "--porcelain"])?.is_empty() {
+            self.sandboxed_git(waiting, &["add", "-A"])?;
+            self.sandboxed_git(
+                waiting,
+                &["commit", "--no-verify", "-qm", "Uncommitted work from sandbox"],
+            )?;
         }
-        if self.sandboxed_git(&["rev-parse", "HEAD"])? == base {
+        if self.sandboxed_git(waiting, &["rev-parse", "HEAD"])? == base {
             return Ok(None);
         }
         let bundle = self.dir.path().join("work.bundle");
         let bundle_text = bundle.to_str().ok_or("sandbox path is not UTF-8")?;
-        self.sandboxed_git(&["bundle", "create", "-q", bundle_text, "HEAD", &format!("^{base}")])?;
+        self.sandboxed_git(
+            waiting,
+            &["bundle", "create", "-q", bundle_text, "HEAD", &format!("^{base}")],
+        )?;
         if !fs::symlink_metadata(&bundle)?.file_type().is_file() {
             return Err("the sandbox replaced its bundle".into());
         }
         let branch = format!("fsb/{}", self.id);
-        git(
+        git_outside(
+            waiting,
             repo,
             &[
                 "-c",
@@ -189,7 +199,7 @@ impl<B: SandboxBackend> Sandbox<B> {
     }
 
     /// Cleans up, once nothing runs in it any more. Returns what the user should know.
-    pub fn finish(mut self) -> Vec<String> {
+    pub fn finish(mut self, waiting: &mut Waiting) -> Vec<String> {
         let mut notes = self.backend.finish();
         for (domain, error) in self.refused.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             notes.push(match error {
@@ -212,7 +222,7 @@ impl<B: SandboxBackend> Sandbox<B> {
             Workspace::Empty { root } => {
                 fs::read_dir(root).map_or(true, |mut files| files.next().is_some())
             }
-            Workspace::Clone { repo, base, .. } => match self.import(&repo, &base) {
+            Workspace::Clone { repo, base, .. } => match self.import(waiting, &repo, &base) {
                 Ok(Some(branch)) => {
                     notes.push(format!("changes are on branch {branch}"));
                     false
@@ -234,22 +244,37 @@ impl<B: SandboxBackend> Sandbox<B> {
     }
 }
 
-/// Reads two streams to their end, and keeps the beginning of each.
-fn read_both(
-    output: Option<impl Read + Send>,
-    errors: Option<impl Read + Send>,
-) -> (Vec<u8>, Vec<u8>) {
-    thread::scope(|scope| {
-        let errors = scope.spawn(|| read_most(errors));
-        (read_most(output), errors.join().unwrap_or_default())
-    })
+/// Runs git as you on your own repository, which the sandbox has not changed. What it gets
+/// from the sandbox can still keep it busy.
+fn git_outside(waiting: &mut Waiting, repo: &Path, args: &[&str]) -> Result<()> {
+    let mut command = git::command(repo, args);
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut child = command.spawn()?;
+    match waiting.output(&mut child) {
+        Ok((status, _)) if status.success() => Ok(()),
+        Ok((_, [_, errors])) => {
+            Err(format!("git: {}", one_line(String::from_utf8_lossy(&errors).trim())).into())
+        }
+        Err(why) => {
+            stop(&mut child);
+            Err(format!("git: {why}").into())
+        }
+    }
 }
 
-fn read_most(stream: Option<impl Read>) -> Vec<u8> {
-    let mut kept = Vec::new();
-    if let Some(mut stream) = stream {
-        let _ = stream.by_ref().take(MAX_OUTPUT).read_to_end(&mut kept);
-        let _ = io::copy(&mut stream, &mut io::sink());
+/// Ends git with all that it has started, but first lets it take its locks away.
+fn stop(child: &mut Child) {
+    let group = child.id() as i32;
+    let start = Instant::now();
+    // SAFETY: kill takes plain values, and the child was not waited for yet.
+    unsafe { libc::kill(-group, libc::SIGTERM) };
+    while matches!(child.try_wait(), Ok(None)) {
+        if start.elapsed() > Duration::from_secs(1) {
+            // SAFETY: as above.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    kept
 }
