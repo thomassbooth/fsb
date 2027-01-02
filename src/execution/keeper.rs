@@ -138,7 +138,7 @@ impl<B: SandboxBackend> Keeper<B> {
     fn serve(mut self, first: Wire, listener: Option<UnixListener>) {
         // The run is there for its command, so it counts before it has asked.
         self.add(first, true);
-        while self.members.iter().any(|member| member.is_in) {
+        while self.has_someone() {
             if self.turn(listener.as_ref()).is_err() {
                 break; // with the room gone, no command is left
             }
@@ -158,6 +158,10 @@ impl<B: SandboxBackend> Keeper<B> {
         let mut waiting = Waiting::new(left.into_iter().chain(last).collect(), MOST_AT_THE_END);
         let notes = pack(sandbox.finish(&mut waiting));
         waiting.tell(&notes);
+    }
+
+    fn has_someone(&self) -> bool {
+        self.members.iter().any(|member| member.is_in)
     }
 
     fn add(&mut self, wire: Wire, is_in: bool) {
@@ -187,6 +191,10 @@ impl<B: SandboxBackend> Keeper<B> {
             .map(|member| member.number)
             .collect();
         for number in asking {
+            // With the last one gone the run is over, also for who asked at the same time.
+            if !self.has_someone() {
+                break;
+            }
             self.attend(number)?;
         }
         if let Some(listener) = listener.filter(|listener| ready(listener.as_raw_fd()))
@@ -319,7 +327,7 @@ impl<B: SandboxBackend> Keeper<B> {
             return;
         };
         let wire = self.members.remove(at).wire;
-        if self.members.iter().any(|member| member.is_in) {
+        if self.has_someone() {
             let _ = wire.send(Kind::Done, &[], &[]);
         } else {
             self.last = Some(wire);

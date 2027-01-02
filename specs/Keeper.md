@@ -9,7 +9,7 @@ Several processes take part, so no test of one reaches it.
 | `NotTaken`, `Taken` | `client.rs` `run`, after `wire.receive` | one answer, or the end of the connection |
 | `SaysWho`, `LetGo` | `wire.rs` `ask_to_go`, in the command's process before it becomes the command | one write, then one read |
 | `SaysEnd`, `HearsEnd` | `client.rs` `start_here`, `follow` | one write, one read |
-| `TakeJoin` | `keeper.rs` `let_in` | the keeper has one thread, and does one thing at a time |
+| `TakeJoin` | `keeper.rs` `let_in` | the keeper has one thread, and does one thing at a time. What it hears in the same round as the end of the last one is left alone (`turn`) |
 | `TakeSession`, `TakeSession2` | `keeper.rs` `attend`, `Kind::Session` | two writes, first to the watchdog, then to the command |
 | `TakeEnd` | `keeper.rs` `attend` with `Kind::End` (macOS), `hear` (Linux), then `part` | the same one thread |
 | `TakeLoss` | `keeper.rs` `lose` | the same. On macOS the connection ends only once the command's process has let go of it too |
