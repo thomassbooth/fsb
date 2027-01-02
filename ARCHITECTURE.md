@@ -100,7 +100,13 @@ processes outside. The **keeper** has the run: the proxy, the guard, the watchdo
 It is in a session of its own, and lasts until the last command in the run has ended. Each `fsb`
 that you run is a **client** of it, also the first: it has one command run, passes signals on,
 copies the terminal, and exits as that command does. If a client is killed its command ends, and
-the others go on. If the keeper is killed, the watchdog ends all of them.
+the others go on. If the keeper is killed, the watchdog ends all of them. If a client's terminal
+is gone, it gives the command three seconds to end, then kills it, and if that does not help it
+ends itself.
+
+With `--clone`, the keeper brings the work back at the end with git, which in the clone runs what
+the sandbox has put in its config. So that is in the sandbox too, and goes on only while a client
+waits for it, for two minutes at most. A signal ends it. What was not brought back is kept.
 
 ```
   fsb --name a      fsb --join a        one for each command, in your terminals
@@ -166,6 +172,7 @@ src/
     request.rs       what a client asks the keeper for
     runs.rs          the names of runs, and the sockets to join them
     lifecycle.rs     prepares a run, and cleans up
+    waiting.rs       lets git work at the end only while someone waits for it
     room.rs          the keeper's end to the part of fsb inside, on Linux
     foreground.rs    puts a command in front of a terminal
     home.rs          fills a project's home
@@ -315,7 +322,8 @@ one, runs a key that begins with "!" as a command.
 - **macOS:** the sandbox shares this machine's `localhost`. To let it reach servers of its
   own, all ports are open but those already in use, so it can reach one you start later.
 - **macOS:** a process that hides from the search can outlive the run. It stays inside
-  Seatbelt.
+  Seatbelt. To start itself anew all the time is no way to hide: fsb searches until it finds
+  nothing new, for at most two seconds.
 - **Both:** the sandbox can make a repository in a folder of the project, as project
   generators do, and your own git obeys its config. fsb names new ones when the run ends,
   a few folders deep. It does not see changes to the config of one that was there before,

@@ -81,6 +81,8 @@ It gets this project and the internet, and nothing else of yours.
   you sign in to a tool once for each project. What a bad package or skill leaves in one
   does not run in another. The worktrees of a repository share theirs.
 - **Afterwards:** whatever it left running is stopped, even if fsb is killed.
+- **When its window is closed:** the command is told, as any other, and is ended if it still runs
+  three seconds later. Start fsb with `nohup` if it is to go on.
 
 ### Your own settings
 
@@ -164,7 +166,9 @@ To have any of these in every run, see [options for every run](#options-for-ever
 For something stricter:
 
 - `--clone` works in a clone, and brings changes back as a branch, `fsb/<id>`. Your
-  uncommitted changes are not in it.
+  uncommitted changes are not in it. Git gets two minutes for that at the end, and Ctrl-C stops
+  it. Then, and if fsb is killed, the clone stays with all that is in it: in
+  `~/Library/Caches/fsb` on macOS, and in `~/.cache/fsb` on Linux.
 - `--only-listed` allows only HTTPS to package registries and GitHub, and `--allow DOMAIN`
   adds one, such as `api.anthropic.com`. fsb names what it blocked. On macOS the sandbox
   cannot reach servers of its own then.
@@ -261,16 +265,16 @@ repository it puts an empty `.git` folder there during the run, so that none can
 - With `--own-terminal`, what the command does to the terminal is not undone by a second one
   in between. fsb checks at the start that nothing else runs there. It cannot see a program
   that opens the terminal later, or that reads it without being in its session: whoever
-  starts fsb so has to keep that terminal for it alone.
-
+  starts fsb so has to keep that terminal for it alone. With `--join`, what a command leaves
+  in the background goes on after it, and could still read that terminal: close it when fsb ends.
 - What a kept hook or program of git's config uses in turn is not kept. If a hook runs
   `npm test` or another script of the project, the sandbox can change what that does.
-  With `--join`, what a command leaves in the background goes on after it, and could still read
-  that terminal: close it when fsb ends.
 - On Linux the exit status of a command comes from inside the sandbox, where hostile code could
   fake it. Killing one `fsb` of several ends its command only if nothing inside keeps that from
   happening. When the run ends, all of it ends, whatever is inside.
 - On Linux a program cannot find out the name of its terminal, as `tty` does.
+- On macOS a process can go on after the run if it hides, by leaving its session and dropping
+  the variable `FSB` that fsb finds it by. It is still locked in.
 - There are no memory or CPU limits.
 - Your SSH keys and git logins are out of reach, so push from outside.
 - Look at what was written there before you run it outside the sandbox.
