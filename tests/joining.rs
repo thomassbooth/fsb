@@ -614,11 +614,12 @@ for fd in range(3,64):
  if mine<0: continue
  got+=1
  for kind in (8,12,3,4):
-  body=pack([b\"0.1.0\",b\"one\",b\"\",b\"/\",b\"\",words,b\"\",b\"\\0\",b\"\",b\"\"]) if kind!=12 else pack([struct.pack(\"<I\",1),b\"/\",words,b\"\"])
+  body=pack([b\"{}\",b\"one\",b\"\",b\"/\",b\"\",words,b\"\",b\"\\0\",b\"\",b\"\"]) if kind!=12 else pack([struct.pack(\"<I\",1),b\"/\",words,b\"\"])
   try: os.write(mine,bytes([kind])+struct.pack(\"<I\",len(body))+body)
   except OSError: pass
 print(\"said\",got,ctypes.get_errno(),flush=True)'",
-        outside.display()
+        outside.display(),
+        env!("CARGO_PKG_VERSION")
     );
     let mut first = Running::spawn(&repo, &["--name", "one"], &say);
     let line = first.line();
