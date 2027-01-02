@@ -81,14 +81,19 @@ impl Room {
 
     /// The command gets the three files as its standard streams. If one is a terminal, that is
     /// the command's own from then on.
-    pub fn start(&self, number: u32, order: &Order, files: [RawFd; 3]) -> io::Result<()> {
+    pub fn start(&mut self, number: u32, order: &Order, files: [RawFd; 3]) -> io::Result<()> {
         let fields = [
             &number.to_le_bytes()[..],
             order.start.as_os_str().as_bytes(),
             &pack(order.command.iter().map(|word| word.as_bytes())),
             &pack(order.env.iter().flat_map(|(name, value)| [name.as_bytes(), value.as_bytes()])),
         ];
-        self.wire.send(Kind::Order, &fields, &files)
+        let sent = self.wire.send(Kind::Order, &fields, &files);
+        // After half an order no other can be understood, so this is the end of the run.
+        if sent.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::InvalidInput) {
+            self.close();
+        }
+        sent
     }
 
     pub fn signal(&self, number: u32, signal: i32) -> io::Result<()> {
