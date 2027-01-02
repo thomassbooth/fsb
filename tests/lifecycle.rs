@@ -163,6 +163,11 @@ fn without_a_command_it_opens_the_users_shell() {
     }
 }
 
+/// A command that is in front until Ctrl-C ends it, and says BAD if the shell goes on with
+/// what comes after it.
+const IN_FRONT: &str =
+    "sh -c 'trap \"exit 7\" INT; echo sta\"rted\"; while :; do sleep 0.05; done' && echo BA\"D\"\r";
+
 /// The quotes in what is typed keep it from being taken for what it prints.
 #[test]
 fn a_terminal_works_as_usual() {
@@ -178,9 +183,10 @@ fn a_terminal_works_as_usual() {
     window.resize(44, 99);
     window.type_in("until stty size | grep '44 99'; do sleep 0.05; done; echo resi\"zed\"\r");
     window.wait_for("resized");
-    // By a shell of its own, so that it is in front once it says so, and Ctrl-C is for it. Some
-    // shells go on with what comes after a `;` then.
-    window.type_in("sh -c 'echo sta\"rted\"; sleep 60; :' && echo BA\"D\"\r");
+    // By a shell of its own, so that it is in front once it says so, and Ctrl-C is for it. It
+    // takes the signal itself, from before it says so: a sleep that it starts afterwards may
+    // not be there yet when the key comes, and the shell then waits for all of it.
+    window.type_in(IN_FRONT);
     window.wait_for("started");
     window.type_in("\x03");
     window.type_in("echo aft\"er\"; exit 5\r");
@@ -211,7 +217,7 @@ fn ctrl_c_works_where_fsb_was_started_with_it_ignored() {
         }
         let mut child = window.start_first(fsb);
         window.wait_for("To leave it: exit");
-        window.type_in("sh -c 'echo sta\"rted\"; sleep 60; :' && echo BA\"D\"\r");
+        window.type_in(IN_FRONT);
         window.wait_for("started");
         window.type_in("\x03");
         window.type_in("echo aft\"er\"; exit 5\r");
