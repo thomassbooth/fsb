@@ -595,7 +595,8 @@ s=socket.socket(socket.AF_UNIX); s.connect(\"socket\"); print(\"in\",flush=True)
 }
 
 /// The part inside shares its user with the commands. Whatever is said in its place, the keeper
-/// starts nothing outside.
+/// starts nothing outside. On a system that keeps a command from the part's descriptors, nothing can
+/// be said in its place, and the test shows only that.
 #[test]
 #[cfg(target_os = "linux")]
 fn the_keeper_starts_nothing_for_who_is_inside() {
@@ -626,7 +627,12 @@ print(\"said\",got,ctypes.get_errno(),flush=True)'",
     let _ = first.fsb.wait();
     assert!(!outside.exists(), "{line}");
     all_is_over(&repo);
-    assert!(line.starts_with("said") && !line.starts_with("said 0"), "not reached: {line}");
+    // Where the system lets a process take descriptors only from its own children, as Ubuntu
+    // does (Yama), the part inside cannot be spoken for at all: it says 0 and EPERM, which is 1.
+    assert!(
+        line.starts_with("said") && (!line.starts_with("said 0") || line == "said 0 1"),
+        "not reached: {line}"
+    );
 }
 
 /// The part inside reads nothing more, and the order is more than a socket holds.
