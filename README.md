@@ -8,6 +8,7 @@ on macOS, and bubblewrap on Linux.
     cd my-project
     fsb                   # a terminal in the sandbox; exit leaves it
     fsb npm test          # or only one command
+    fsb --clone npm test  # in a clone, whose changes come back as a branch
     fsb --dry-run         # shows what would be allowed, without running anything
     fsb --help            # all options
 
@@ -111,7 +112,7 @@ command line but without quotes. The sandbox cannot change that file. For exampl
     --read ~/fonts
 
 A path in it begins with `/` or `~/`. The command line adds to these options, and cannot take
-one back. `--help` and `--version` cannot be in the file.
+one back. `--help`, `--version`, `--name` and `--join` cannot be in the file.
 
 The variable `FSB_OPTIONS` can hold options in the same way, one on each line, for a program
 that starts fsb for you. Something in the project may have set it, such as a `.env` that the
@@ -170,12 +171,16 @@ To have any of these in every run, see [options for every run](#options-for-ever
 For something stricter:
 
 - `--clone` works in a clone, and brings changes back as a branch, `fsb/<id>`. Your
-  uncommitted changes are not in it. Git gets two minutes for that at the end, and Ctrl-C stops
+  uncommitted changes are not in it. What is not committed in the clone at the end, fsb commits
+  there, so that it comes back too. Git gets two minutes for that, and Ctrl-C stops
   it. Then, and if fsb is killed, the clone stays with all that is in it: in
-  `~/Library/Caches/fsb` on macOS, and in `~/.cache/fsb` on Linux.
+  `~/Library/Caches/fsb` on macOS, and in `~/.cache/fsb` on Linux. Outside a git repository
+  there is nothing to clone: the command starts in an empty folder there, which stays if it
+  has files in it at the end.
 - `--only-listed` allows only HTTPS to package registries and GitHub, and `--allow DOMAIN`
-  adds one, such as `api.anthropic.com`. fsb names what it blocked. On macOS the sandbox
-  cannot reach servers of its own then.
+  adds one, such as `api.anthropic.com`, or `*.example.com` for all subdomains of a site but
+  not the site itself. fsb names what it blocked. On macOS the sandbox cannot reach servers of
+  its own then.
 
 ### Several commands in one sandbox
 
@@ -198,7 +203,8 @@ command**, whichever that is, and then whatever any of them left in the backgrou
   such as of `TERM`, are from where you run `--join`.
 - Start it in the project of that run. With `--clone` the command starts at the top of the clone.
 - A program in your home folder runs only if the run can read it: start that with `--read`.
-- A name has up to 64 letters, digits, `-`, `_` or `.`. One run at a time can have it.
+- A name has up to 64 letters, digits, `-`, `_` or `.`, and does not begin with `-` or `.`. One
+  run at a time can have it.
 
 **Two runs of one project share its home** even with different options. So what a run with few
 limits trusts, such as a shell's settings, can come from one with more. Use the same options for a
@@ -226,6 +232,12 @@ fsb would not start, it prints the reason to standard error and exits with 125.
 
 `--version` prints `fsb` and the version, whatever is in your options.
 
+### For programs: the exit status
+
+fsb exits with the status of the command, or with 128 plus the number of the signal that ended
+it, as a shell does. If fsb itself fails, such as when it does not start or does not find the
+command, it says why on standard error and exits with 125. A command can exit with 125 too.
+
 ### Started by another program
 
 A program that opens a terminal only to run fsb in it, such as a terminal multiplexer, can
@@ -247,7 +259,8 @@ repository it puts an empty `.git` folder there during the run, so that none can
 
 - **Installed in your home folder:** most programs there are out of reach, as they can be
   beside private files. Install them in the sandbox, or let it read their folder with
-  `--read`. Homebrew, Nix, `~/.cargo/bin` and `~/.rustup` can be read already.
+  `--read`. Homebrew, Nix, `~/.cargo/bin` and `~/.rustup` can be read already, and on Linux
+  `~/.nvm/versions` too.
 - **With a sandbox of their own:** on macOS that has to be off, as one cannot be inside
   another. For Codex: `--dangerously-bypass-approvals-and-sandbox`, which turns off its
   questions too.
@@ -296,8 +309,9 @@ process of its own, so that it can outlast the `fsb` that started it.
 ## Tests
 
 `cargo test`, and `tests/linux/run.sh` for Linux from a Mac with Docker. They start real
-sandboxes, each with a made-up home folder, so they do not touch your own `~/.fsb`.
-`specs/run.sh` checks the model of how runs start and end, also in Docker.
+sandboxes, each with a made-up home folder, so they do not touch your own `~/.fsb`. The one for
+Linux needs a Rust target once: `rustup target add aarch64-unknown-linux-musl`, or `x86_64` on
+Intel. `specs/run.sh` checks the model of how runs start and end, also in Docker.
 
 ## Releasing
 

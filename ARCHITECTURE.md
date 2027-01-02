@@ -304,6 +304,7 @@ another:
 ~/.fsb/projects/<project>/state/     what fsb remembers of that home
 ~/.fsb/setup/                        what the user wants in each home
 ~/.fsb/options                       what the user wants in each run
+~/.fsb/runs/                         the sockets on which runs with a name let others join
 ```
 
 A project is a repository with all of its worktrees, as they share a git folder and can
