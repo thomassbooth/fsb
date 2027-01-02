@@ -147,6 +147,7 @@ src/
   main.rs  lib.rs    connects the parts
   git.rs             runs git as you, outside the sandbox
   processes.rs       finds and ends processes
+  say.rs             what fsb tells the user beside the output of the command
   wire.rs            what the parts of fsb say to each other over a socket
   cli/               the user's file, FSB_OPTIONS and arguments -> Options
 

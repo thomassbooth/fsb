@@ -7,6 +7,7 @@ mod execution;
 mod git;
 mod platform;
 mod processes;
+mod say;
 mod wire;
 
 use std::env::{self, VarError};
@@ -17,6 +18,7 @@ use std::process::ExitCode;
 use backend::Backend;
 use core::{Joining, Options, Result};
 use execution::{OwnTerminal, Plan, RunDir};
+use say::say;
 
 /// The whole program. It is no library for others yet: it forks, and handles the signals
 /// of its process.
@@ -26,7 +28,7 @@ pub fn main() -> ExitCode {
         None => run(),
     };
     result.unwrap_or_else(|error| {
-        eprintln!("fsb: {error}");
+        say(error);
         ExitCode::from(125)
     })
 }
@@ -82,7 +84,7 @@ fn run() -> Result<ExitCode> {
     let shortfalls = core::compare(&policy, &platform::capabilities(&policy))?;
     // Those that are always there would only be noise: --dry-run and the README have them.
     for why in shortfalls.weaker {
-        eprintln!("fsb: less protected: {why}");
+        say(format!("less protected: {why}"));
     }
     let asked = core::asked(&options, &facts);
     let plan = Plan { id, dir, policy, asked, name: options.name, runs: facts.runs };

@@ -8,6 +8,7 @@ use std::process::Command;
 
 use crate::core::{Policy, Result, Workspace, project_name};
 use crate::git::git;
+use crate::say::say;
 
 /// A run's own folder, which goes when the run ends.
 pub struct RunDir {
@@ -52,7 +53,7 @@ impl RunDir {
 impl Drop for RunDir {
     fn drop(&mut self) {
         if let Some(error) = self.remove() {
-            eprintln!("fsb: {error}");
+            say(error);
         }
     }
 }
@@ -93,7 +94,7 @@ pub fn repositories(root: &Path) -> BTreeSet<PathBuf> {
 
 fn clone(repo: &Path, root: &Path) -> Result<()> {
     if !git(repo, &["status", "--porcelain"])?.is_empty() {
-        eprintln!("fsb: uncommitted changes here are not in the sandbox");
+        say("uncommitted changes here are not in the sandbox");
     }
     let status = Command::new("git")
         .args(["clone", "-q", "--no-hardlinks", "--"])

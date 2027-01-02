@@ -21,6 +21,7 @@ use super::workspace::RunDir;
 use crate::backend::SandboxBackend;
 use crate::core::{self, Policy, Result};
 use crate::processes::Session;
+use crate::say::say;
 use crate::wire::{self, Frame, Kind, News, Wire, pack};
 
 /// All that a run is made from.
@@ -64,7 +65,7 @@ fn keep<B: SandboxBackend>(plan: Plan, first: UnixStream, other_end: UnixStream)
     close_all_but(&[0, 1, 2, first.as_raw_fd()]);
     let first = match Wire::impatient(first) {
         Ok(first) => first,
-        Err(error) => return eprintln!("fsb: {error}"),
+        Err(error) => return say(error),
     };
     match Keeper::<B>::prepare(plan) {
         Ok((keeper, listener)) => {

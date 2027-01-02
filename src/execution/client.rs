@@ -1,7 +1,7 @@
 //! What an fsb that the user ran does: it has one command run, and ends as that does. The
 //! keeper does the rest.
 use std::ffi::{OsStr, OsString};
-use std::io::{self, IsTerminal};
+use std::io::{self, ErrorKind, IsTerminal};
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
@@ -19,6 +19,7 @@ use super::runs;
 use super::terminal::{OwnTerminal, Terminal};
 use crate::backend::{Place, SandboxBackend};
 use crate::core::{Joining, Result};
+use crate::say::say;
 use crate::wire::{self, Frame, Kind, Wire, unpack};
 
 /// Where signals sent to fsb go: to a group of processes, or to the keeper.
@@ -69,7 +70,7 @@ fn run<B: SandboxBackend>(
         own_terminal: own.is_some(),
         place: Place { terminal: path.cloned(), streams: B::streams() },
     };
-    if B::HAS_ROOM {
+    let sent = if B::HAS_ROOM {
         // Never your own terminal, but with the option for that: it is the one that fsb made
         // that goes in, and what copies from it to yours stays outside.
         let files = [0, 1, 2].map(|fd: RawFd| match &relayed {
@@ -79,14 +80,19 @@ fn run<B: SandboxBackend>(
         if let Some(own) = &mut own {
             own.let_go()?;
         }
-        request.send(&wire, &files)?;
+        request.send(&wire, &files)
     } else {
-        request.send(&wire, &[])?;
-    }
+        request.send(&wire, &[])
+    };
+    let too_late = "the run ended before the command could start";
+    sent.map_err(|error| match error.kind() {
+        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset => too_late.into(),
+        _ => format!("could not ask for the command: {error}"),
+    })?;
     let frame = match wire.receive() {
         Ok(Some(frame)) if frame.kind == Kind::Start => frame,
         Ok(Some(frame)) => return Err(text(frame.field(0)).into()),
-        _ => return Err("the run ended before the command could start".into()),
+        _ => return Err(too_late.into()),
     };
     let ended = match B::HAS_ROOM {
         true => follow(&wire, relayed),
@@ -100,7 +106,7 @@ fn run<B: SandboxBackend>(
     while let Ok(Some(frame)) = wire.receive() {
         if frame.kind == Kind::Done {
             for note in unpack(frame.field(0)).unwrap_or_default() {
-                eprintln!("fsb: {}", text(&note));
+                say(text(&note));
             }
             break;
         }

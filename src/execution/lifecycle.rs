@@ -19,6 +19,7 @@ use crate::backend::{Place, Run, SandboxBackend};
 use crate::core::{Policy, Result, Workspace, one_line};
 use crate::git;
 use crate::processes::Session;
+use crate::say::say;
 use crate::wire::News;
 
 /// Whether a command succeeded, and what it wrote to its two outputs.
@@ -47,7 +48,7 @@ impl<B: SandboxBackend> Sandbox<B> {
             _ => Default::default(),
         };
         for note in &policy.notes {
-            eprintln!("fsb: {}", one_line(note));
+            say(one_line(note));
         }
         let (proxy_port, refused) = proxy::start(policy.network.sites.clone())?;
         let backend = B::open(&policy, &Run { id: &id, dir: dir.path(), proxy_port })?;
