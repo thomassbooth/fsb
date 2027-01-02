@@ -47,6 +47,14 @@ pub fn profile(
             .unwrap();
     }
     add_network(&mut out, &policy.network, proxy_port);
+    for path in &policy.sockets {
+        let socket = quote(path);
+        writeln!(out, "(allow network-outbound (remote unix-socket (path-literal {socket})))")
+            .unwrap();
+        // Some programs look whether it is there before they connect.
+        writeln!(out, "(allow file-read-metadata (literal {socket}))").unwrap();
+        show_parents(&mut out, path);
+    }
     out
 }
 

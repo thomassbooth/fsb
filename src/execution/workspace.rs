@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::core::{Policy, Result, Workspace, project_name};
-use crate::git::git;
+use crate::git::{NO_FETCHING, command, forget_repository, git, git_in_own, output};
+use crate::say::say;
 
 /// A run's own folder, which goes when the run ends.
 pub struct RunDir {
@@ -30,18 +31,29 @@ impl RunDir {
         &self.path
     }
 
+    /// Leaves it to another process, which has this too.
+    pub fn leave(mut self) {
+        self.keep = true;
+    }
+
     pub fn keep(&mut self) {
         self.keep = true;
+    }
+
+    /// Removes it, if it is not to be kept. Returns what went wrong.
+    pub fn remove(&mut self) -> Option<String> {
+        if std::mem::replace(&mut self.keep, true) {
+            return None;
+        }
+        let error = fs::remove_dir_all(&self.path).err()?;
+        Some(format!("could not delete {}: {error}", self.path.display()))
     }
 }
 
 impl Drop for RunDir {
     fn drop(&mut self) {
-        if self.keep {
-            return;
-        }
-        if let Err(error) = fs::remove_dir_all(&self.path) {
-            eprintln!("fsb: could not delete {}: {error}", self.path.display());
+        if let Some(error) = self.remove() {
+            say(error);
         }
     }
 }
@@ -81,20 +93,54 @@ pub fn repositories(root: &Path) -> BTreeSet<PathBuf> {
 }
 
 fn clone(repo: &Path, root: &Path) -> Result<()> {
-    if !git(repo, &["status", "--porcelain"])?.is_empty() {
-        eprintln!("fsb: uncommitted changes here are not in the sandbox");
-    }
-    let status = Command::new("git")
-        .args(["clone", "-q", "--no-hardlinks", "--"])
+    let mut command = Command::new("git");
+    forget_repository(&mut command);
+    // The part that reads your repository goes by its config. Git has the shell start it.
+    let [one, other] = NO_FETCHING.map(|(name, value)| format!("{name}={value}"));
+    let status = command
+        .args(["clone", "-q", "--no-hardlinks", "--upload-pack"])
+        .arg(format!("{one} {other} git-upload-pack"))
+        .arg("--")
         .args([repo, root])
         .status()?;
     if !status.success() {
         return Err("git clone failed".into());
     }
-    git(root, &["remote", "remove", "origin"])?;
-    git(root, &["config", "user.name", "fsb sandbox"])?;
-    git(root, &["config", "user.email", "fsb@localhost"])?;
+    // If it cannot tell, there may be some.
+    if !is_clean(repo, root).unwrap_or(false) {
+        say("uncommitted changes here are not in the sandbox");
+    }
+    git_in_own(root, &["remote", "remove", "origin"])?;
+    git_in_own(root, &["config", "user.name", "fsb sandbox"])?;
+    git_in_own(root, &["config", "user.email", "fsb@localhost"])?;
     Ok(())
+}
+
+/// Whether all in a repository is in its new clone. To compare files git runs the filters that
+/// its config names, and it asks the repositories in it in the same way. So this goes by the
+/// config of the clone, and asks none of those.
+fn is_clean(repo: &Path, clone: &Path) -> Result<bool> {
+    let place = |name| git(repo, &["rev-parse", "--git-path", name]).map(|path| repo.join(path));
+    let (index, exclude) = (place("index")?, place("info/exclude")?);
+    let look = |args: &[&str]| {
+        let mut command = command(repo, &["-c", "core.fsmonitor="]);
+        command.arg("--git-dir").arg(clone.join(".git")).arg("--work-tree").arg(repo).args(args);
+        command.env("GIT_INDEX_FILE", &index).env("GIT_OPTIONAL_LOCKS", "0");
+        if args[0] == "ls-files" && exclude.is_file() {
+            command.arg("--exclude-from").arg(&exclude);
+        }
+        output(command, args[0])
+    };
+    let changed =
+        ["--porcelain", "--untracked-files=no", "--no-renames", "--ignore-submodules=dirty"];
+    if !look(&[&["status"], &changed[..]].concat())?.is_empty() {
+        return Ok(false);
+    }
+    if git(repo, &["config", "status.showUntrackedFiles"]).is_ok_and(|show| show == "no") {
+        return Ok(true);
+    }
+    let new = ["ls-files", "--others", "--exclude-standard", "--directory", "--no-empty-directory"];
+    Ok(look(&new)?.is_empty())
 }
 
 fn make_dir(root: &Path, repo: Option<&Path>, id: &str) -> Result<PathBuf> {

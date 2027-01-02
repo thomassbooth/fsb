@@ -2,7 +2,8 @@
 //! from it.
 use std::path::Path;
 
-use super::{Access, Git};
+use super::policy::{open, writable};
+use super::{Access, Git, Result};
 
 const SETTINGS: &[&str] = &[
     ".mcp.json",
@@ -48,9 +49,34 @@ pub fn git(root: &Path, git: &Git) -> Vec<Access> {
             access.push(Access::KeepAll(own.join(name)));
         }
     }
-    // Hooks can be among the project's files, as husky's are.
-    if let Some(hooks) = &git.hooks {
-        access.push(Access::KeepAll(root.join(hooks)));
-    }
     access
+}
+
+/// Keeps what git's config leads to, where the sandbox could change it: included config can
+/// be among the project's files, and so can hooks, as husky's are.
+pub fn leads(files: &mut Vec<Access>, git: &Git) -> Result<()> {
+    for path in &git.leads {
+        // The rest is out of reach, and to name it here could open it.
+        if !open(files, path) {
+            continue;
+        }
+        let opened = |path: &Path| files.iter().any(|a| matches!(a, Access::Write(p) if p == path));
+        if opened(path) {
+            return Err(format!(
+                "git's config names {} itself for its hooks or settings, so it cannot be kept \
+                 as it is: use --clone",
+                path.display()
+            )
+            .into());
+        }
+        // Or a folder on the way could be moved, and another put in its place.
+        let way: Vec<_> = path.ancestors().skip(1).take_while(|path| !opened(path)).collect();
+        for folder in way.into_iter().rev() {
+            if writable(files, folder) {
+                files.push(Access::Keep(folder.to_path_buf()));
+            }
+        }
+        files.push(Access::KeepAll(path.clone()));
+    }
+    Ok(())
 }

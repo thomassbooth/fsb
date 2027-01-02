@@ -1,7 +1,10 @@
 //! What can be connected to.
 mod common;
 
+use std::io::Write;
 use std::net::TcpListener;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 
 use common::{Repo, text};
 
@@ -90,6 +93,140 @@ fn a_server_here_can_be_allowed() {
     ] {
         let out = repo.sh_with(options, &script);
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{options:?} {}", text(&out));
+    }
+}
+
+/// Says "answer" to all who connect, until the test ends.
+fn answering(path: &Path) {
+    let listener = UnixListener::bind(path).unwrap();
+    std::thread::spawn(move || {
+        for mut client in listener.incoming().flatten() {
+            let _ = client.write_all(b"answer");
+        }
+    });
+}
+
+#[test]
+fn only_the_socket_that_is_named_can_be_connected_to() {
+    let repo = Repo::new("sock");
+    let folder = repo.home().join("run");
+    std::fs::create_dir(&folder).unwrap();
+    let [open, other] = ["open", "other"].map(|name| folder.join(name));
+    answering(&open);
+    answering(&other);
+    std::fs::write(
+        repo.0.join("connect.py"),
+        "import os, socket, sys
+open, other = sys.argv[1:]
+def attempt(name, path):
+    try:
+        s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(path)
+        print(name, s.recv(9).decode())
+    except OSError: print(name, 'no')
+def change(act, *paths):
+    try: act(*paths)
+    except OSError: pass
+attempt('open', open)
+attempt('other', other)
+change(os.symlink, other, 'link'); attempt('link', 'link')
+change(os.link, other, 'hard'); attempt('hard', 'hard')
+change(os.rename, other, open); change(os.remove, open); change(os.symlink, other, open)
+attempt('swapped', other)
+",
+    )
+    .unwrap();
+    let [open, other] = [&open, &other].map(|path| path.to_str().unwrap());
+    let script = format!("python3 connect.py {open} {other}");
+    let closed = "other no\nlink no\nhard no\nswapped no\n";
+    for (options, expected) in [
+        (&[][..], "no"),
+        (&["--only-listed"], "no"),
+        (&["--socket", open], "answer"),
+        (&["--only-listed", "--socket", open], "answer"),
+    ] {
+        let out = repo.sh_with(options, &script);
+        let shown = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(shown, format!("open {expected}\n{closed}"), "{options:?} {}", text(&out));
+        let warned = text(&out).contains("whatever listens there decides");
+        assert_eq!(warned, expected == "answer", "{options:?} {}", text(&out));
+    }
+    let shown = text(&repo.sh_with(&["--dry-run", "--socket", open], "true"));
+    assert!(shown.contains(&format!("\nsocket    {open}\n")), "{shown}");
+    assert!(shown.contains("whatever listens there decides"), "{shown}");
+}
+
+/// A `.env` that the last run wrote can set the environment.
+#[test]
+fn the_environment_adds_only_what_the_users_file_lets_it() {
+    let repo = Repo::new("added");
+    let folder = repo.home().join("run");
+    std::fs::create_dir_all(repo.home().join(".fsb")).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    let [open, other, out] = [folder.join("open"), repo.home().join("other"), folder.join("out")];
+    answering(&open);
+    answering(&other);
+    std::os::unix::fs::symlink(&other, &out).unwrap();
+    std::fs::write(
+        repo.0.join("connect.py"),
+        "import os, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1])
+print('STARTED', s.recv(9).decode(), os.environ.get('FSB_TEST_SECRET'))
+",
+    )
+    .unwrap();
+    let run = |added: &str| {
+        let script = format!("echo STARTED; python3 connect.py '{}'", open.display());
+        let mut fsb = repo.fsb();
+        fsb.env("FSB_OPTIONS", added).env("FSB_TEST_SECRET", "passed");
+        fsb.args(["--", "sh", "-c", &script]).output().unwrap()
+    };
+    let [open_it, other_it, out_it] =
+        [&open, &other, &out].map(|path| format!("--socket {}", path.display()));
+    let secret = "--env FSB_TEST_SECRET";
+    let refused = |added: &str| {
+        let out = run(added);
+        let shown = text(&out);
+        assert!(!out.status.success() && !shown.contains("STARTED"), "{added}: {shown}");
+        assert!(shown.contains("FSB_OPTIONS may not add"), "{added}: {shown}");
+    };
+    for added in [&*open_it, secret] {
+        refused(added);
+    }
+    let file = "may --socket ~/run\nmay --env FSB_TEST_SECRET\n";
+    std::fs::write(repo.home().join(".fsb/options"), file).unwrap();
+    let shown = text(&run(&format!("{open_it}\n{secret}")));
+    assert!(shown.contains("STARTED answer passed"), "{shown}");
+    for line in [&*open_it, secret] {
+        assert!(shown.contains(&format!("FSB_OPTIONS in the environment added {line}")), "{shown}");
+    }
+    for added in [&*other_it, &*out_it] {
+        refused(added);
+    }
+}
+
+/// What one run leaves must not open more to the next.
+#[test]
+fn a_link_that_the_sandbox_made_leads_to_no_socket() {
+    let repo = Repo::new("lead");
+    let other = repo.home().join("other");
+    answering(&other);
+    let out = repo.sh_with(&[], &format!("ln -s {} socket", other.display()));
+    assert!(out.status.success(), "{}", text(&out));
+    for options in [&["--socket", "socket"][..], &["--clone", "--socket", "socket"]] {
+        let out = repo.sh_with(options, "echo STARTED");
+        assert!(!out.status.success() && !text(&out).contains("STARTED"), "{}", text(&out));
+        assert!(text(&out).contains("a sandbox can write to"), "{}", text(&out));
+    }
+}
+
+#[test]
+fn only_a_socket_can_be_let_in_as_one() {
+    let repo = Repo::new("nosock");
+    std::fs::write(repo.home().join("secret"), "").unwrap();
+    for path in [repo.home(), repo.home().join("secret")] {
+        let out = repo.sh_with(&["--socket", path.to_str().unwrap()], "echo STARTED");
+        assert!(!out.status.success() && !text(&out).contains("STARTED"), "{}", text(&out));
+        assert!(text(&out).contains("not a socket"), "{}", text(&out));
     }
 }
 

@@ -1,18 +1,17 @@
 //! How a run starts, ends and cleans up.
 mod common;
+#[path = "common/window.rs"]
+mod window;
 
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::ptr::null_mut;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{Repo, text};
+use window::{LIMIT, Window, look_at, state_of};
 
 #[test]
 fn work_comes_back_as_a_branch() {
@@ -36,7 +35,13 @@ fn killing_fsb_stops_the_sandbox() {
     let repo = Repo::new("killed");
     let mut fsb = repo
         .fsb()
-        .args(["--clone", "--", "sh", "-c", "echo $$; echo \"$TMPDIR\"; exec sleep 60"])
+        .args([
+            "--clone",
+            "--",
+            "sh",
+            "-c",
+            "echo work > made; echo $$; echo \"$TMPDIR\"; exec sleep 60",
+        ])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -47,8 +52,10 @@ fn killing_fsb_stops_the_sandbox() {
     // The pipe ends once the last process holding it is gone.
     assert_eq!(lines.next(), None);
     let alive = Command::new("kill").args(["-0", &pid]).output().unwrap().status.success();
-    fs::remove_dir_all(PathBuf::from(temp).parent().unwrap()).unwrap();
     assert!(!alive);
+    // Nobody waits for git to bring it back, so the work stays where it was made.
+    let made = PathBuf::from(temp).with_file_name("work").join("made");
+    assert_eq!(fs::read_to_string(made).unwrap(), "work\n");
 }
 
 /// Tools remember by its path that you trust a folder, and what you did in it.
@@ -97,12 +104,32 @@ fn a_dry_run_shows_the_policy_and_runs_nothing() {
         shown.lines().any(|line| line == format!("{name:<9} {root}{rest}"))
     };
     assert!(line("write", "") && line("keep", "/.git/hooks"), "{shown}");
-    let limited = shown.lines().any(|line| line.starts_with("limit "));
-    assert_eq!(limited, cfg!(target_os = "macos"), "{shown}");
+    assert!(line("start", "") && line("project", "") && line("root", ""), "{shown}");
+    let limits: Vec<_> = shown.lines().filter(|line| line.starts_with("limit ")).collect();
+    let expected = match cfg!(target_os = "macos") {
+        true => &["a process that hides", "servers that start"][..],
+        false => &["a Unix socket in a folder"],
+    };
+    assert_eq!(limits.len(), expected.len(), "{shown}");
+    assert!(limits.iter().zip(expected).all(|(line, limit)| line.contains(limit)), "{shown}");
     assert!(shown.contains("FSB_TEST_SECRET") && !shown.contains("leaked"), "{shown}");
     assert!(!repo.0.join("ran").exists());
     let temp = shown.lines().find_map(|line| line.strip_prefix("write")).unwrap().trim();
     assert!(!PathBuf::from(temp).exists(), "{temp}");
+}
+
+#[test]
+fn a_mistake_in_the_users_options_stops_a_run_but_not_help() {
+    let repo = Repo::new("mistake");
+    fs::create_dir(repo.home().join(".fsb")).unwrap();
+    fs::write(repo.home().join(".fsb/options"), "--clone\n--nonsense\n").unwrap();
+    let fsb = |options: &[&str]| repo.sh_with(options, "echo STARTED");
+    let out = fsb(&[]);
+    assert!(!out.status.success() && !text(&out).contains("STARTED"), "{}", text(&out));
+    assert!(text(&out).contains("line 2: unknown option --nonsense"), "{}", text(&out));
+    let version = format!("fsb {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(text(&fsb(&["--version"])), version);
+    assert!(text(&fsb(&["--help"])).starts_with("usage: fsb"));
 }
 
 #[test]
@@ -135,104 +162,6 @@ fn without_a_command_it_opens_the_users_shell() {
     }
 }
 
-const LIMIT: Duration = Duration::from_secs(10);
-
-/// A real terminal, as a window of a terminal app has, with someone who types.
-struct Window {
-    app: File,
-    shell: File,
-    shown: String,
-}
-
-impl Window {
-    fn open() -> Self {
-        let (mut app, mut shell) = (-1, -1);
-        // SAFETY: the out pointers are valid, and both descriptors are owned from here on.
-        let (app, shell) = unsafe {
-            let made = libc::openpty(&mut app, &mut shell, null_mut(), null_mut(), null_mut());
-            assert_eq!(made, 0);
-            // If fsb had the app's end too, it would never see the window close.
-            for fd in [app, shell] {
-                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-            (File::from_raw_fd(app), File::from_raw_fd(shell))
-        };
-        Self { app, shell, shown: String::new() }
-    }
-
-    /// Starts fsb as a shell in this window would.
-    fn start(&mut self, repo: &Repo, args: &[&str]) -> Child {
-        let stream = || Stdio::from(self.shell.try_clone().unwrap());
-        let mut fsb = repo.fsb();
-        fsb.args(args).env("SHELL", "/bin/sh").stdin(stream()).stdout(stream()).stderr(stream());
-        // SAFETY: only async-signal-safe calls between fork and exec.
-        unsafe {
-            fsb.pre_exec(|| {
-                libc::setsid();
-                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
-                Ok(())
-            });
-        }
-        fsb.spawn().unwrap()
-    }
-
-    fn resize(&self, rows: u16, columns: u16) {
-        let size = libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
-        // SAFETY: an open descriptor and a filled struct.
-        assert_eq!(unsafe { libc::ioctl(self.app.as_raw_fd(), libc::TIOCSWINSZ, &size) }, 0);
-    }
-
-    /// Whether what is typed is shown, and acts by line.
-    fn is_usual(&self) -> bool {
-        let mut mode = MaybeUninit::<libc::termios>::uninit();
-        // SAFETY: tcgetattr fills the mode when it returns 0.
-        let mode = unsafe {
-            assert_eq!(libc::tcgetattr(self.app.as_raw_fd(), mode.as_mut_ptr()), 0);
-            mode.assume_init()
-        };
-        mode.c_lflag & libc::ECHO != 0 && mode.c_lflag & libc::ICANON != 0
-    }
-
-    fn type_in(&mut self, keys: &str) {
-        self.app.write_all(keys.as_bytes()).unwrap();
-    }
-
-    /// Reads what there is, and waits a little if there is nothing.
-    fn read(&mut self) {
-        let mut ready = libc::pollfd { fd: self.app.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        // SAFETY: one filled struct, as stated.
-        if unsafe { libc::poll(&mut ready, 1, 50) } == 1 {
-            let mut buffer = [0; 4096];
-            let count = self.app.read(&mut buffer).unwrap_or(0);
-            self.shown.push_str(&String::from_utf8_lossy(&buffer[..count]));
-        }
-    }
-
-    fn wait_for(&mut self, text: &str) {
-        let start = Instant::now();
-        while !self.shown.contains(text) {
-            assert!(start.elapsed() < LIMIT, "no {text:?} in {:?}", self.shown);
-            self.read();
-        }
-    }
-
-    /// Goes on reading, as a terminal app does: on macOS a process cannot end before what it
-    /// wrote is read.
-    fn wait_for_end(&mut self, child: &mut Child) -> ExitStatus {
-        let start = Instant::now();
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                return status;
-            }
-            if start.elapsed() > LIMIT {
-                let _ = child.kill();
-                panic!("fsb does not end: {:?}", self.shown);
-            }
-            self.read();
-        }
-    }
-}
-
 /// The quotes in what is typed keep it from being taken for what it prints.
 #[test]
 fn a_terminal_works_as_usual() {
@@ -248,7 +177,9 @@ fn a_terminal_works_as_usual() {
     window.resize(44, 99);
     window.type_in("until stty size | grep '44 99'; do sleep 0.05; done; echo resi\"zed\"\r");
     window.wait_for("resized");
-    window.type_in("echo sta\"rted\"; sleep 60; echo BA\"D\"\r");
+    // By a shell of its own, so that it is in front once it says so, and Ctrl-C is for it. Some
+    // shells go on with what comes after a `;` then.
+    window.type_in("sh -c 'echo sta\"rted\"; sleep 60; :' && echo BA\"D\"\r");
     window.wait_for("started");
     window.type_in("\x03");
     window.type_in("echo aft\"er\"; exit 5\r");
@@ -262,11 +193,19 @@ fn a_terminal_works_as_usual() {
 /// The window closes, or fsb is killed: nothing may go on in the sandbox.
 #[test]
 fn what_runs_in_a_terminal_ends_with_it() {
-    for closes in [true, false] {
-        let repo = Repo::new(if closes { "closed" } else { "killed-window" });
+    for (name, closes, args) in [
+        ("closed", true, &[][..]),
+        ("killed-window", false, &[]),
+        ("closed-own", true, &["--own-terminal"]),
+        ("killed-own", false, &["--own-terminal"]),
+    ] {
+        let repo = Repo::new(name);
         let mut window = Window::open();
-        let mut child = window.start(&repo, &[]);
+        let mut child = window.start(&repo, args);
         window.wait_for("To leave it: exit");
+        if !closes {
+            window.type_in("trap '' HUP\r"); // which comes from the terminal, not from fsb
+        }
         window.type_in("echo sta\"rted\"; while :; do echo >> beat; sleep 0.02; done\r");
         window.wait_for("started");
         if closes {
@@ -283,9 +222,10 @@ fn what_runs_in_a_terminal_ends_with_it() {
             std::thread::sleep(Duration::from_millis(300));
             ended = length() == before && child.try_wait().unwrap().is_some();
         }
+        let state = if ended { String::new() } else { state_of(child.id()) };
         let _ = child.kill();
         let _ = child.wait();
-        assert!(ended, "it goes on, though the window closed: {closes}");
+        assert!(ended, "it goes on: {name}, {} bytes\n{state}", length());
     }
 }
 
@@ -304,5 +244,80 @@ fn a_command_decides_what_ctrl_c_does() {
         let status = window.wait_for_end(&mut child);
         assert_eq!(status.code(), Some(7), "{options:?} {}", window.shown);
         assert!(window.shown.contains("caught"), "{options:?} {}", window.shown);
+    }
+}
+
+#[test]
+fn a_command_can_have_the_terminal_that_fsb_is_in() {
+    let repo = Repo::new("own");
+    let script = "trap 'echo caught; stty size; exit 7' INT; stty raw -echo isig; echo ready; \
+                  while :; do sleep 0.05; done";
+    let mut window = Window::open();
+    window.resize(33, 101);
+    let mut child = window.start(&repo, &["--own-terminal", "--", "sh", "-c", script]);
+    window.wait_for("ready");
+    let (program, folder) = look_at(window.in_front());
+    assert!(program.contains("trap") && !program.contains("fsb"), "{program}");
+    assert_eq!(folder, repo.0);
+    window.resize(44, 99);
+    // Ctrl-Z first: there is no shell that could wake it again, so it must go on.
+    window.type_in("\x1a\x03");
+    let status = window.wait_for_end(&mut child);
+    assert_eq!(status.code(), Some(7), "{}", window.shown);
+    assert!(window.shown.contains("caught"), "{}", window.shown);
+    assert!(window.shown.contains("44 99"), "{}", window.shown);
+}
+
+/// A shell moves its commands to the front and back, which needs the same of fsb.
+#[test]
+fn a_shell_works_as_usual_in_the_terminal_that_fsb_is_in() {
+    let repo = Repo::new("own-shell");
+    let mut window = Window::open();
+    let mut child = window.start(&repo, &["--own-terminal"]);
+    window.wait_for("$ ");
+    window.type_in("echo sta\"rted\"; sleep 60\r");
+    window.wait_for("started");
+    // Before that Ctrl-C is for the shell, or for what it forked, which loses it: that becomes
+    // the command only once it is in front.
+    let start = Instant::now();
+    while !look_at(window.in_front()).0.starts_with("sleep") {
+        assert!(start.elapsed() < LIMIT, "the shell did not put its command in front");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    window.type_in("\x03");
+    // Without what fsb gave it, this can be found only by its session.
+    window.type_in("env -i sh -c 'while :; do echo >> beat; sleep 0.02; done' &\r");
+    window.type_in("until [ -s beat ]; do sleep 0.02; done; echo aft\"er\"; exit 5\r");
+    window.wait_for("after");
+    let status = window.wait_for_end(&mut child);
+    assert_eq!(status.code(), Some(5), "{}", window.shown);
+    let length = || fs::metadata(repo.0.join("beat")).unwrap().len();
+    let before = length();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(length(), before, "what it left running goes on");
+}
+
+/// With the terminal of another program, the command could type into that.
+#[test]
+fn a_terminal_that_another_program_uses_is_not_handed_over() {
+    let fsb = env!("CARGO_BIN_EXE_fsb");
+    let run = "--own-terminal -- touch ran";
+    let away = format!(
+        "import os\nif os.fork() == 0:\n os.setsid()\n os.execv(\"{fsb}\", \"fsb {run}\".split())\nos.wait()"
+    );
+    for (name, script, why) in [
+        ("typed", format!("{fsb} {run}; echo code=$?"), "does not lead"),
+        ("beside", format!("sleep 60 & exec {fsb} {run}"), "another program runs"),
+        ("elsewhere", format!("python3 -c '{away}'"), "does not lead"),
+        ("none", format!("exec {fsb} {run} </dev/null 2>&1 >/dev/null | cat"), "in none"),
+    ] {
+        let repo = Repo::new(&format!("refused-{name}"));
+        let mut window = Window::open();
+        let mut shell = Command::new("sh");
+        shell.args(["-c", &script]).current_dir(&repo.0).env("HOME", repo.home());
+        let mut child = window.start_first(shell);
+        window.wait_for(why);
+        window.wait_for_end(&mut child);
+        assert!(!repo.0.join("ran").exists(), "{name}: {}", window.shown);
     }
 }

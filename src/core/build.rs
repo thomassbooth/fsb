@@ -1,10 +1,11 @@
 //! Decides what a run may do.
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::{
-    Access, Facts, LocalServers, Network, Options, Policy, Result, Sites, Workspace, protected,
+    Access, Facts, Followed, LocalServers, Network, OPTIONS_FILE, Options, Policy, Result, Sites,
+    Workspace, join, one_line, protected,
 };
 
 const DOMAINS: &[&str] = &[
@@ -40,8 +41,9 @@ const PASSED_ENV: &[&str] = &[
 /// `dir` is a folder for this run alone.
 pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
     let own = facts.home.join(".fsb");
-    let project = own.join("projects").join(project_name(project(facts)));
-    let (home, state) = (project.join("home"), project.join("state"));
+    let project = project(facts);
+    let folder = own.join("projects").join(project_name(project));
+    let (home, state) = (folder.join("home"), folder.join("state"));
     let temp = dir.join("tmp");
     let (workspace, start) = workspace(options, facts, dir)?;
 
@@ -56,27 +58,52 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
             None => files.push(protected::no_git(root)),
         }
         files.extend(protected::settings(root));
+        if let Some(git) = &facts.git {
+            protected::leads(&mut files, git)?;
+        }
     }
 
-    // By its path, so that what the shell would find is what runs.
-    let arguments = options.command.iter().skip(1).cloned();
-    let command = [facts.program.clone().into()].into_iter().chain(arguments).collect();
+    let command = command(options, facts);
     let mut notes = Vec::new();
     if options.command.is_empty() {
         let root = workspace.root().display();
         notes.push(format!("this terminal can change only {root}. To leave it: exit"));
     }
-    if facts.git.is_none() && !options.clone {
+    if let Some(doubt) = &facts.doubt {
+        notes.push(doubt.clone());
+    } else if facts.git.is_none() && !options.clone {
         notes.push(
             "this is not a git repository. If you want one, run git init first: the sandbox cannot"
                 .into(),
         );
     }
-    let env = env(options, facts, &home, &temp, &workspace);
+    for line in &options.environment.lines {
+        notes.push(format!("FSB_OPTIONS in the environment added {line}"));
+    }
+    let written = written(facts, &own);
+    if let Some((path, folder)) = passes(&facts.options, &written) {
+        return Err(format!(
+            "a sandbox can write to {}, and the file with your options has its place in it, at \
+             {}. Keep that file, and what it is a link to, somewhere else",
+            folder.display(),
+            path.display()
+        )
+        .into());
+    }
+    let sockets = sockets(options, facts, &written)?;
+    for path in &sockets {
+        notes.push(format!(
+            "the sandbox can connect to {}: whatever listens there decides what the sandbox may do",
+            path.display()
+        ));
+    }
+    join::keep_out_of(&facts.runs, &files)?;
+    let (env, passed) = env(options, facts, &home, &temp, &workspace);
     let system = facts.system.clone();
     Ok(Policy {
         command,
         start,
+        project: project.into(),
         workspace,
         home,
         setup: own.join("setup"),
@@ -85,9 +112,18 @@ pub fn build(options: &Options, facts: &Facts, dir: &Path) -> Result<Policy> {
         system,
         files,
         network: network(options, facts),
+        sockets,
         env,
+        passed,
+        own_terminal: options.own_terminal,
         notes,
     })
+}
+
+/// By its path, so that what the shell would find is what runs.
+pub fn command(options: &Options, facts: &Facts) -> Vec<OsString> {
+    let arguments = options.command.iter().skip(1).cloned();
+    [facts.program.clone().into()].into_iter().chain(arguments).collect()
 }
 
 /// What has a home of its own. Worktrees of a repository share its git folder, so they can
@@ -100,6 +136,64 @@ fn project(facts: &Facts) -> &Path {
         Some(git) => &git.common_dir,
         None => &facts.start,
     }
+}
+
+/// Where a sandbox of this project, or of another, can write. What it leaves there must not
+/// decide what its next run may do.
+fn written(facts: &Facts, own: &Path) -> Vec<PathBuf> {
+    let root = facts.git.as_ref().map_or(&facts.start, |git| &git.root);
+    [own.join("projects"), project(facts).into(), root.clone()]
+        .into_iter()
+        // No sandbox is ever given the folder around your home: see `workspace`.
+        .filter(|folder| !facts.home.starts_with(folder))
+        .collect()
+}
+
+/// The first place on the way to something that is in one of the folders.
+fn passes<'a>(to: &'a Followed, folders: &'a [PathBuf]) -> Option<(&'a Path, &'a Path)> {
+    to.links.iter().chain([&to.path]).find_map(|path| {
+        let folder = folders.iter().find(|folder| path.starts_with(folder))?;
+        Some((path.as_path(), folder.as_path()))
+    })
+}
+
+/// The sockets that are let in. None may be where a sandbox can write: it could have put a
+/// link there that leads its next run to any other socket.
+fn sockets(options: &Options, facts: &Facts, written: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    for Followed { path, .. } in &facts.environment_sockets {
+        // By where it really is, so no link leads out of the folder.
+        if !options.may.sockets.iter().any(|folder| path.starts_with(folder)) {
+            return Err(format!(
+                "FSB_OPTIONS may not add --socket for {}: ~/{OPTIONS_FILE} has no line \"may \
+                 --socket FOLDER\" for a folder that it is in, with links followed",
+                one_line(&path.to_string_lossy())
+            )
+            .into());
+        }
+    }
+    let mut sockets = Vec::new();
+    for socket in facts.sockets.iter().chain(&facts.environment_sockets) {
+        if let Some((path, folder)) = passes(socket, written) {
+            return Err(format!(
+                "--socket {}: a sandbox can write to {}, so it could lead to another socket. Use \
+                 one that is somewhere else",
+                path.display(),
+                folder.display()
+            )
+            .into());
+        }
+        if socket.path.starts_with(&facts.runs) {
+            return Err(format!(
+                "--socket {}: that lets others join a run, so it would lead out of this one",
+                socket.path.display()
+            )
+            .into());
+        }
+        if !sockets.contains(&socket.path) {
+            sockets.push(socket.path.clone());
+        }
+    }
+    Ok(sockets)
 }
 
 /// A folder name for a project, which is the same each time.
@@ -123,7 +217,10 @@ fn workspace(options: &Options, facts: &Facts, dir: &Path) -> Result<(Workspace,
         };
         let base = git.head.clone().ok_or("this repository has no commits to clone yet")?;
         let start = git.start_in_head.as_ref().map_or(root.clone(), |inside| root.join(inside));
-        return Ok((Workspace::Clone { repo: git.root.clone(), base, root }, start));
+        return Ok((
+            Workspace::Clone { repo: git.root.clone(), store: git.common_dir.clone(), base, root },
+            start,
+        ));
     }
     let root = facts.git.as_ref().map_or(&facts.start, |git| &git.root).clone();
     if facts.home.starts_with(&root) {
@@ -159,15 +256,24 @@ fn env(
     home: &Path,
     temp: &Path,
     workspace: &Workspace,
-) -> BTreeMap<OsString, OsString> {
+) -> (BTreeMap<OsString, OsString>, BTreeSet<OsString>) {
     let mut env = BTreeMap::new();
+    let mut passed: BTreeSet<OsString> = PASSED_ENV
+        .iter()
+        .copied()
+        .chain(options.env.iter().map(String::as_str))
+        .map(Into::into)
+        .collect();
     for name in PASSED_ENV.iter().copied().chain(options.env.iter().map(String::as_str)) {
-        if let Some((name, value)) = facts.env.get_key_value(name.as_ref() as &std::ffi::OsStr) {
+        if let Some((name, value)) = facts.env.get_key_value(name.as_ref() as &OsStr) {
             env.insert(name.clone(), value.clone());
         }
     }
     // After those, as a variable that is passed in must not replace any of these.
-    let mut set = |name: &str, value: OsString| env.insert(name.into(), value);
+    let mut set = |name: &str, value: OsString| {
+        passed.remove(OsStr::new(name));
+        env.insert(name.into(), value);
+    };
     set("HOME", home.into());
     set("TMPDIR", temp.into());
     // Claude Code does not go by TMPDIR, and /tmp is shut.
@@ -192,12 +298,12 @@ fn env(
             }
         }
     }
-    env
+    (env, passed)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::Git;
+    use super::super::{Git, policy};
     use super::*;
 
     fn options() -> Options {
@@ -209,6 +315,8 @@ mod tests {
             home: "/home/me".into(),
             start: "/home/me/app/src".into(),
             program: "/usr/bin/tool".into(),
+            runs: "/home/me/.fsb/runs".into(),
+            doubt: None,
             git: Some(Git {
                 root: "/home/me/app".into(),
                 dir: "/home/me/app/.git".into(),
@@ -304,15 +412,8 @@ mod tests {
         assert!(shown.contains("TOKEN") && !shown.contains("leaked"), "{shown}");
     }
 
-    /// Whether a path can be written, by the rule that the later access counts.
     fn writable(files: &[Access], path: &str) -> bool {
-        let path = Path::new(path);
-        files.iter().fold(false, |can, access| match access {
-            Access::Write(folder) if path.starts_with(folder) => true,
-            Access::Keep(kept) if path == kept => false,
-            Access::KeepAll(kept) if path.starts_with(kept) => false,
-            _ => can,
-        })
+        policy::writable(files, Path::new(path))
     }
 
     fn reachable(files: &[Access], path: &str) -> bool {
@@ -339,84 +440,243 @@ mod tests {
     #[test]
     fn every_project_is_open_but_for_what_runs_outside() {
         for (root, git) in LAYOUTS {
-            for hooks in [None, Some(".husky"), Some("/home/me/hooks")] {
-                for read in [None, Some(*root), Some("/data")] {
-                    let facts = Facts {
-                        start: root.into(),
-                        reads: read.iter().map(PathBuf::from).collect(),
-                        git: git.map(|(dir, common_dir)| Git {
-                            root: root.into(),
-                            dir: dir.into(),
-                            common_dir: common_dir.into(),
-                            hooks: hooks.map(PathBuf::from),
-                            head: Some("abc".into()),
-                            ..Default::default()
-                        }),
-                        ..facts()
-                    };
-                    let Policy { files, home, setup, state, .. } = policy(&options(), &facts);
-                    let case = format!("{root} {git:?} {hooks:?} {read:?}");
-                    let is = |path: &str, expected: bool| {
-                        assert_eq!(writable(&files, path), expected, "{path} in {case}");
-                    };
-                    for path in ["main.rs", ".claude/skills/a", ".github/a"] {
-                        is(&format!("{root}/{path}"), true);
-                    }
-                    for path in [
-                        ".git",
-                        ".claude",
-                        ".claude/settings.json",
-                        ".claude/settings.local.json",
-                        ".claude/hooks/a",
-                        ".mcp.json",
-                        ".envrc",
-                        ".vscode/tasks.json",
-                        ".idea/a",
-                        ".codex/config.toml",
-                        ".cursor/mcp.json",
-                        ".gemini/settings.json",
-                    ] {
-                        is(&format!("{root}/{path}"), false);
-                    }
-                    if git.is_none() {
-                        is(&format!("{root}/.git/config"), false);
-                    }
-                    if let Some((dir, common)) = git {
-                        is(&format!("{dir}/index"), true);
-                        is(&format!("{common}/objects/ab/c"), true);
-                        for folder in [dir, common] {
-                            for kept in ["hooks/a", "config", "config.worktree", "commondir"] {
-                                is(&format!("{folder}/{kept}"), false);
-                            }
-                        }
-                        is(&format!("{common}/worktrees/other/config.worktree"), false);
-                        if dir != common {
-                            is(&format!("{dir}/gitdir"), false);
-                        }
-                        match hooks {
-                            Some(".husky") => is(&format!("{root}/.husky/a"), false),
-                            Some(folder) => is(&format!("{folder}/a"), false),
-                            None => {}
+            for read in [None, Some(*root), Some("/data")] {
+                let facts = Facts {
+                    start: root.into(),
+                    reads: read.iter().map(PathBuf::from).collect(),
+                    git: git.map(|(dir, common_dir)| Git {
+                        root: root.into(),
+                        dir: dir.into(),
+                        common_dir: common_dir.into(),
+                        head: Some("abc".into()),
+                        ..Default::default()
+                    }),
+                    ..facts()
+                };
+                let Policy { files, home, setup, state, .. } = policy(&options(), &facts);
+                let case = format!("{root} {git:?} {read:?}");
+                let is = |path: &str, expected: bool| {
+                    assert_eq!(writable(&files, path), expected, "{path} in {case}");
+                };
+                for path in ["main.rs", ".claude/skills/a", ".github/a"] {
+                    is(&format!("{root}/{path}"), true);
+                }
+                for path in [
+                    ".git",
+                    ".claude",
+                    ".claude/settings.json",
+                    ".claude/settings.local.json",
+                    ".claude/hooks/a",
+                    ".mcp.json",
+                    ".envrc",
+                    ".vscode/tasks.json",
+                    ".idea/a",
+                    ".codex/config.toml",
+                    ".cursor/mcp.json",
+                    ".gemini/settings.json",
+                ] {
+                    is(&format!("{root}/{path}"), false);
+                }
+                if git.is_none() {
+                    is(&format!("{root}/.git/config"), false);
+                }
+                if let Some((dir, common)) = git {
+                    is(&format!("{dir}/index"), true);
+                    is(&format!("{common}/objects/ab/c"), true);
+                    for folder in [dir, common] {
+                        for kept in ["hooks/a", "config", "config.worktree", "commondir"] {
+                            is(&format!("{folder}/{kept}"), false);
                         }
                     }
-                    is(home.join("a").to_str().unwrap(), true);
-                    let other = home.parent().unwrap().with_file_name("other-1/home");
-                    let own = [setup, state, other].map(|path| path.join("a"));
-                    let cloned = policy(&Options { clone: true, ..options() }, &facts).files;
-                    for files in [&files, &cloned] {
-                        for path in ["/home/me/.ssh/id", "/etc/a"] {
-                            assert!(!reachable(files, path), "{path} in {case}");
-                        }
-                        for path in &own {
-                            let path = path.to_str().unwrap();
-                            assert!(!reachable(files, path), "{path} in {case}");
-                        }
+                    is(&format!("{common}/worktrees/other/config.worktree"), false);
+                    if dir != common {
+                        is(&format!("{dir}/gitdir"), false);
                     }
-                    assert!(!writable(&cloned, &format!("{root}/main.rs")), "{case}");
-                    assert!(read == Some(root) || !reachable(&cloned, root), "{case}");
+                }
+                is(home.join("a").to_str().unwrap(), true);
+                let other = home.parent().unwrap().with_file_name("other-1/home");
+                let file = setup.with_file_name("options");
+                let own = [setup, state, other, file].map(|path| path.join("a"));
+                let cloned = policy(&Options { clone: true, ..options() }, &facts).files;
+                for files in [&files, &cloned] {
+                    for path in ["/home/me/.ssh/id", "/etc/a"] {
+                        assert!(!reachable(files, path), "{path} in {case}");
+                    }
+                    for path in &own {
+                        let path = path.to_str().unwrap();
+                        assert!(!reachable(files, path), "{path} in {case}");
+                    }
+                }
+                assert!(!writable(&cloned, &format!("{root}/main.rs")), "{case}");
+                assert!(read == Some(root) || !reachable(&cloned, root), "{case}");
+            }
+        }
+    }
+
+    /// Each set of paths that git's config can lead to, in two orders, in each repository.
+    #[test]
+    fn what_git_config_leads_to_is_kept_and_nothing_else() {
+        for (root, git) in LAYOUTS {
+            let Some((dir, common)) = *git else { continue };
+            let here =
+                ["conf", "conf/git", "conf/git/a", "conf/b", ".vscode/c", ".claude/hooks/d/e"];
+            let mut all: Vec<_> = here.iter().map(|path| format!("{root}/{path}")).collect();
+            all.extend([format!("{dir}/f"), format!("{common}/hooks/g/h"), "/home/me/i".into()]);
+            let with = |leads: Vec<PathBuf>| {
+                let (root, dir, common_dir) = (root.into(), dir.into(), common.into());
+                let git = Some(Git { root, dir, common_dir, leads, ..Default::default() });
+                policy(&options(), &Facts { start: "/start".into(), git, ..facts() }).files
+            };
+            let without = with(Vec::new());
+            let beside = ["main.rs", "conf/new", "conf/git/new", ".claude/new"];
+            let paths: Vec<_> = beside.iter().map(|path| format!("{root}/{path}")).collect();
+            let paths = [&all[..], &paths, &[format!("{dir}/index")]].concat();
+            for bits in 0..1 << all.len() {
+                let mut leads: Vec<PathBuf> = (0..all.len())
+                    .filter(|i| bits & (1 << i) != 0)
+                    .map(|i| all[i].clone().into())
+                    .collect();
+                for _ in 0..2 {
+                    let files = with(leads.clone());
+                    for path in paths.iter().map(Path::new) {
+                        let kept = leads.iter().any(|lead| path.starts_with(lead));
+                        // A folder on the way to one is kept itself, but not what is in it.
+                        let on_the_way = leads.iter().any(|lead| lead.starts_with(path));
+                        let expected = policy::writable(&without, path) && !kept && !on_the_way;
+                        let found = policy::writable(&files, path);
+                        assert_eq!(found, expected, "{path:?} in {root} with {leads:?}");
+                    }
+                    // To keep a path is to show it on Linux, and to open a folder again there
+                    // would undo that one around it is kept.
+                    let (before, added) = files.split_at(without.len());
+                    assert_eq!(before, without);
+                    for (i, access) in added.iter().enumerate() {
+                        let (Access::Keep(path) | Access::KeepAll(path)) = access else {
+                            panic!("{access:?}");
+                        };
+                        assert!(policy::open(&files[..before.len() + i], path), "{path:?}");
+                    }
+                    leads.reverse();
                 }
             }
         }
+    }
+
+    #[test]
+    fn does_not_start_if_git_config_leads_to_the_project_itself() {
+        let mut facts = facts();
+        for (path, starts) in
+            [("/home/me/app", false), ("/home/me/app/.git", false), ("/home/me", true)]
+        {
+            facts.git.as_mut().unwrap().leads = vec![path.into()];
+            assert_eq!(build(&options(), &facts, Path::new("/run")).is_ok(), starts, "{path}");
+        }
+    }
+
+    /// A socket at each place, got to straight, or by links at one or two others.
+    #[test]
+    fn no_socket_is_let_in_by_way_of_what_a_sandbox_can_write() {
+        for (root, git) in LAYOUTS {
+            let facts = |sockets| Facts {
+                start: root.into(),
+                sockets,
+                git: git.map(|(dir, common_dir)| Git {
+                    root: root.into(),
+                    dir: dir.into(),
+                    common_dir: common_dir.into(),
+                    head: Some("abc".into()),
+                    ..Default::default()
+                }),
+                ..facts()
+            };
+            let live = policy(&options(), &facts(vec![])).files;
+            let other = "/home/me/.fsb/projects/other-1/home/s".to_string();
+            let inside = [format!("{root}/s"), format!("{root}/.vscode/s"), other];
+            let shared = git.map(|(_, common)| format!("{common}/s"));
+            let main = git.and_then(|(_, common)| common.strip_suffix("/.git"));
+            let main = main.map(|main| format!("{main}/s"));
+            let outside = ["/home/me/app-not/s", "/srv/s", "/home/me/.fsb/s"].map(String::from);
+            let places: Vec<_> =
+                inside.iter().chain(&shared).chain(&main).chain(&outside).collect();
+            assert!(outside.iter().all(|path| !writable(&live, path)), "{root}");
+            let all = || places.iter().copied();
+            for (path, a, b) in
+                all().flat_map(|p| all().flat_map(move |a| all().map(move |b| (p, a, b))))
+            {
+                for links in [vec![], vec![a], vec![a, b]] {
+                    let passed = links.iter().chain([&path]);
+                    let safe = passed.clone().all(|place| outside.contains(place));
+                    let socket = Followed {
+                        path: path.into(),
+                        links: links.iter().map(PathBuf::from).collect(),
+                    };
+                    let facts = facts(vec![socket.clone(), socket]);
+                    for clone in [false, true] {
+                        let options = Options { clone, ..options() };
+                        match build(&options, &facts, Path::new("/run")) {
+                            Ok(policy) => {
+                                assert!(safe, "{root} {path} {links:?}");
+                                assert_eq!(policy.sockets, [PathBuf::from(path)]);
+                                let said = |note: &&String| note.contains(path.as_str());
+                                assert_eq!(policy.notes.iter().filter(said).count(), 1);
+                            }
+                            Err(error) => assert!(!safe, "{root} {path} {links:?}: {error}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// As one run could then decide what the next may do.
+    #[test]
+    fn does_not_start_where_a_sandbox_can_write_the_users_options() {
+        let home = "/home/me/.fsb/options";
+        for (root, git) in LAYOUTS {
+            for (path, link, safe) in [
+                (home, None, true),
+                ("/home/me/other/options", Some(home), true),
+                (&*format!("{root}/options"), Some(home), false),
+                ("/srv/options", Some(&*format!("{root}/options")), false),
+                ("/home/me/.fsb/projects/other-1/home/options", Some(home), false),
+            ] {
+                let facts = Facts {
+                    start: root.into(),
+                    options: Followed {
+                        path: path.into(),
+                        links: link.iter().map(PathBuf::from).collect(),
+                    },
+                    git: git.map(|(dir, common_dir)| Git {
+                        root: root.into(),
+                        dir: dir.into(),
+                        common_dir: common_dir.into(),
+                        ..Default::default()
+                    }),
+                    ..facts()
+                };
+                let built = build(&options(), &facts, Path::new("/run"));
+                assert_eq!(built.is_ok(), safe, "{root} {path} {link:?}");
+            }
+        }
+        let facts = Facts {
+            start: "/home/me/.fsb".into(),
+            git: None,
+            options: Followed { path: home.into(), links: vec![] },
+            ..facts()
+        };
+        assert!(build(&options(), &facts, Path::new("/run")).is_err());
+    }
+
+    /// Settings kept in a repository at the home are no reason to refuse all sockets there.
+    #[test]
+    fn a_clone_of_the_home_itself_can_have_a_socket_in_it() {
+        let mut facts = facts();
+        let git = facts.git.as_mut().unwrap();
+        (git.root, git.dir) = ("/home/me".into(), "/home/me/.git".into());
+        git.common_dir = git.dir.clone();
+        facts.sockets = vec![Followed { path: "/home/me/run/s".into(), links: vec![] }];
+        let cloning = Options { clone: true, ..options() };
+        assert_eq!(policy(&cloning, &facts).sockets, [Path::new("/home/me/run/s")]);
     }
 
     /// Each set of ports in use, with each that can be asked for, in any order and twice.

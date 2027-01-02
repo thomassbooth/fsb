@@ -1,5 +1,7 @@
 //! Looks at this machine and project. It reads, and changes nothing.
 mod facts;
+mod gitconfig;
+mod gitfolder;
 mod networks;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
@@ -8,7 +10,7 @@ mod system;
 #[path = "macos/mod.rs"]
 mod system;
 
-pub use facts::discover;
+pub use facts::{discover, home, options};
 pub use networks::{Local, networks};
 pub use system::cache_dir;
 pub use system::detection::capabilities;
