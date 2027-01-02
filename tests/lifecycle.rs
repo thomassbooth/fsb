@@ -6,6 +6,7 @@ mod window;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -188,6 +189,37 @@ fn a_terminal_works_as_usual() {
     assert_eq!(status.code(), Some(5), "{}", window.shown);
     assert!(!window.shown.contains("BAD"), "{}", window.shown);
     assert!(window.is_usual(), "the terminal was not put back");
+}
+
+/// Whoever starts fsb may ignore interrupts, as a script does for what it leaves running, and
+/// some programs that run others. The terminal in the sandbox is the command's own, so Ctrl-C
+/// there still ends what is in front.
+#[test]
+fn ctrl_c_works_where_fsb_was_started_with_it_ignored() {
+    for (name, args) in [("ignored", &[][..]), ("ignored-own", &["--own-terminal"])] {
+        let repo = Repo::new(name);
+        let mut window = Window::open();
+        let mut fsb = repo.fsb();
+        fsb.args(args);
+        // SAFETY: signal is async-signal-safe.
+        unsafe {
+            fsb.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_IGN);
+                libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+        let mut child = window.start_first(fsb);
+        window.wait_for("To leave it: exit");
+        window.type_in("sh -c 'echo sta\"rted\"; sleep 60; :' && echo BA\"D\"\r");
+        window.wait_for("started");
+        window.type_in("\x03");
+        window.type_in("echo aft\"er\"; exit 5\r");
+        window.wait_for("after");
+        let status = window.wait_for_end(&mut child);
+        assert_eq!(status.code(), Some(5), "{name}: {}", window.shown);
+        assert!(!window.shown.contains("BAD"), "{name}: {}", window.shown);
+    }
 }
 
 /// The window closes, or fsb is killed: nothing may go on in the sandbox.
