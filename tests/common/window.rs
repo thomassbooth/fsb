@@ -188,6 +188,26 @@ pub fn state_of(pid: u32) -> String {
     for terminal in terminals {
         let size = run("stty", &[option, &format!("/dev/{terminal}"), "size"]);
         state += &format!("{terminal}: {size}");
+        // Whether keys such as Ctrl-C are signals there at all.
+        let keys = run("stty", &[option, &format!("/dev/{terminal}"), "-a"]);
+        let signals = keys.split_whitespace().find(|word| word.ends_with("isig")).unwrap_or("?");
+        state += &format!("{terminal}: {signals}\n");
+    }
+    // Which signals each holds back, ignores and takes, which ps does not say the same way
+    // on every system.
+    for one in &family {
+        if let Ok(status) = std::fs::read_to_string(format!("/proc/{one}/status")) {
+            let of = |name: &str| {
+                status.lines().find(|line| line.starts_with(name)).unwrap_or_default().to_string()
+            };
+            state += &format!(
+                "{one}: {} {} {} {}\n",
+                of("ShdPnd"),
+                of("SigBlk"),
+                of("SigIgn"),
+                of("SigCgt")
+            );
+        }
     }
     if cfg!(target_os = "linux") {
         for thread in fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
