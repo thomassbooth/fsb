@@ -79,9 +79,10 @@ impl Terminal {
     /// Copies input and output until the sandbox closes its side.
     pub fn relay(self) -> io::Result<Relay> {
         MASTER.store(self.master.as_raw_fd(), Ordering::SeqCst);
-        copy_size(libc::SIGWINCH);
         // SAFETY: copy_size only calls ioctl.
         unsafe { libc::signal(libc::SIGWINCH, copy_size as *const () as libc::sighandler_t) };
+        // Only now, or a change in between would be missed.
+        copy_size(libc::SIGWINCH);
 
         let mut saved = None;
         if io::stdin().is_terminal() {
