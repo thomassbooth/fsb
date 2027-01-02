@@ -112,6 +112,12 @@ fn start(frame: &Frame) -> io::Result<Child> {
             {
                 return Err(io::Error::last_os_error());
             }
+            if terminal.is_some() {
+                // The terminal is the command's own, so its keys have to reach it, also where
+                // whoever started fsb ignores them, as a script does for what it leaves running.
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+            }
             Ok(())
         });
     }
