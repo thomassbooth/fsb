@@ -38,8 +38,8 @@ have a skill, do what its line says by hand.
   small input against it, plant bugs to see them caught, then drop the examples that are
   now covered.
 - **You changed something where order matters**, such as `lifecycle`, `watchdog`, `guard`,
-  `keeper`, `client`, `runs`, `place`, `link`, `home`, starting, stopping or cleanup: use
-  `model-check`, and change `specs/` with the code it stands for. Try every
+  `keeper`, `client`, `waiting`, `room`, `inside`, `runs`, `place`, `link`, `home`, starting,
+  stopping or cleanup: use `model-check`, and change `specs/` with the code it stands for. Try every
   order of events, with a crash at each step.
 
 Load the skills again for each new piece of work: what you remember of them is not enough.
