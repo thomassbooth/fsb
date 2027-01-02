@@ -253,11 +253,67 @@ fn forward_signals() {
 
 /// Returns once nobody is at the other end of a terminal.
 fn wait_until_gone(terminal: RawFd) {
-    // macOS tells only who asks for it.
+    // macOS tells only who asks for it, and may never do so once a key was typed meanwhile. So
+    // this asks anew all the time.
+    const ANEW: Duration = Duration::from_secs(1);
     let mut polled = [wire::poll_for(terminal, libc::POLLHUP)];
     while polled[0].revents & (libc::POLLHUP | libc::POLLERR) == 0 {
-        if polled[0].revents != 0 || wire::wait(&mut polled, None).is_err() {
+        if polled[0].revents != 0 || wire::wait(&mut polled, Some(ANEW)).is_err() {
             return thread::park(); // it cannot be told here
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::mem::MaybeUninit;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::ptr::null_mut;
+    use std::sync::mpsc::channel;
+
+    use super::*;
+
+    /// On some of them only, so there are several.
+    #[test]
+    fn a_closed_terminal_is_noticed_also_after_something_was_typed() {
+        const TERMINALS: usize = 20;
+        let (gone, noticed) = channel();
+        let mut apps = Vec::new();
+        for _ in 0..TERMINALS {
+            let (mut app, mut terminal) = (-1, -1);
+            let mut mode = MaybeUninit::<libc::termios>::uninit();
+            // SAFETY: the out pointers are valid, the mode is filled before it is read, and both
+            // descriptors are owned from here on.
+            let (app, terminal) = unsafe {
+                let made =
+                    libc::openpty(&mut app, &mut terminal, null_mut(), null_mut(), null_mut());
+                assert_eq!(made, 0);
+                for fd in [app, terminal] {
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+                assert_eq!(libc::tcgetattr(terminal, mode.as_mut_ptr()), 0);
+                libc::cfmakeraw(mode.as_mut_ptr());
+                libc::tcsetattr(terminal, libc::TCSANOW, mode.as_ptr());
+                (File::from_raw_fd(app), File::from_raw_fd(terminal))
+            };
+            let (mut keys, gone) = (terminal.try_clone().unwrap(), gone.clone());
+            thread::spawn(move || while matches!(keys.read(&mut [0; 9]), Ok(1..)) {});
+            thread::spawn(move || {
+                wait_until_gone(terminal.as_raw_fd());
+                gone.send(())
+            });
+            apps.push(app);
+        }
+        thread::sleep(Duration::from_millis(100));
+        for app in &mut apps {
+            app.write_all(b"x").unwrap();
+        }
+        assert!(noticed.recv_timeout(Duration::from_millis(100)).is_err(), "none is closed yet");
+        drop(apps);
+        for count in 0..TERMINALS {
+            noticed.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("{count}"));
         }
     }
 }
