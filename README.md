@@ -274,7 +274,8 @@ repository it puts an empty `.git` folder there during the run, so that none can
   happening. When the run ends, all of it ends, whatever is inside.
 - On Linux a program cannot find out the name of its terminal, as `tty` does.
 - On macOS a process can go on after the run if it hides, by leaving its session and dropping
-  the variable `FSB` that fsb finds it by. It is still locked in.
+  the variable `FSB` that fsb finds it by, or if it starts others faster than fsb can end them for
+  two seconds. It is still locked in.
 - There are no memory or CPU limits.
 - Your SSH keys and git logins are out of reach, so push from outside.
 - Look at what was written there before you run it outside the sandbox.
