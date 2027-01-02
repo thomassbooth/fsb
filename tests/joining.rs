@@ -387,3 +387,218 @@ fn a_command_that_turns_on_the_part_inside_gains_nothing() {
         all_is_over(&repo);
     }
 }
+
+/// Writes to a file again and again, for at most 20 s, so that a failed test leaves nothing.
+const BEATS: &str = "i=0; while [ $i -lt 400 ]; do echo >> \"$BEAT\"; sleep 0.05; i=$((i+1)); done";
+
+fn length(path: &std::path::Path) -> u64 {
+    fs::metadata(path).map_or(0, |file| file.len())
+}
+
+/// Nothing writes to the file any more, seen over half a second.
+fn is_still(path: &std::path::Path) -> bool {
+    let before = length(path);
+    std::thread::sleep(Duration::from_millis(500));
+    length(path) == before
+}
+
+/// It no longer has the variable that the run marks its processes with, so only its session
+/// tells whose it is.
+#[test]
+fn unmarked_commands_end_if_the_keeper_is_killed() {
+    let repo = Repo::new("unmarked");
+    let beat = repo.0.join("beat");
+    let script = format!("BEAT='{}'; {BEATS}", beat.display());
+    let script = format!("exec env -i PATH=\"$PATH\" sh -c '{}'", script.replace('\'', "'\\''"));
+    let mut first = Running::start(&repo, &["--name", "one"], "");
+    let keeper = first.keeper();
+    let mut second = Running::spawn(&repo, &["--join", "one"], &script);
+    soon("it has begun", || length(&beat) > 0);
+    signal("-KILL", &keeper);
+    first.fsb.wait().unwrap();
+    soon("the command ends without a keeper", || is_still(&beat));
+    second.fsb.wait().unwrap();
+}
+
+/// An open connection to the keeper would be a way to ask it for more.
+#[test]
+fn a_command_has_no_file_but_its_streams() {
+    let repo = Repo::new("files");
+    let look = "exec python3 -c 'import os
+for fd in range(3, 1024):
+ try: os.fstat(fd); print(\"OPEN\", fd)
+ except OSError: pass
+print(\"looked\")'";
+    let _first = Running::start(&repo, &["--name", "one"], "");
+    for options in [&[][..], &["--join", "one"]] {
+        let out = repo.sh_with(options, look);
+        let shown = text(&out);
+        assert!(shown.contains("looked") && !shown.contains("OPEN"), "{options:?} {shown}");
+    }
+}
+
+/// Git runs in the clone at the end, and does what the config there says: here something that
+/// does not end.
+#[test]
+fn a_clone_whose_git_goes_on_ends_with_its_fsb() {
+    for how in ["-KILL", "-INT", "keeper"] {
+        let repo = Repo::new(&format!("slow-git{how}"));
+        let script = format!(
+            "printf '%s\\n' '#!/bin/sh' \"BEAT='$TMPDIR/beat'\" '{BEATS}' > \"$TMPDIR/hook\"; \
+             chmod +x \"$TMPDIR/hook\"; git config core.fsmonitor \"$TMPDIR/hook\"; \
+             echo work > made; echo \"$TMPDIR\""
+        );
+        let mut fsb = Running::spawn(&repo, &["--clone", "--name", "one"], &script);
+        let temp = PathBuf::from(fsb.line());
+        let beat = temp.join("beat");
+        soon("git runs the hook", || length(&beat) > 0);
+        assert_eq!(names(&repo), 0, "the run has ended");
+        match how {
+            "keeper" => signal("-KILL", &fsb.keeper()),
+            _ => signal(how, &fsb.fsb.id().to_string()),
+        }
+        fsb.fsb.wait().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(is_still(&beat), "{how}: the hook goes on, and no fsb is there");
+        // It could not be brought back, so it stays where it was made.
+        let made = temp.with_file_name("work").join("made");
+        assert_eq!(fs::read_to_string(made).unwrap(), "work\n", "{how}");
+        all_is_over(&repo);
+    }
+}
+
+/// What the command does with the signal is its own affair, but the window is gone.
+#[test]
+fn a_command_that_ignores_hangups_ends_with_the_window() {
+    let cases = [(false, false), (false, true), (true, false), (true, true)].map(|(joins, own)| {
+        std::thread::spawn(move || {
+            let repo = Repo::new(&format!("hangup-{joins}-{own}"));
+            let beat = repo.0.join("beat");
+            let _first = joins.then(|| Running::start(&repo, &["--name", "one"], ""));
+            let script = format!("trap '' HUP; BEAT='{}'; {BEATS}", beat.display());
+            let mut args = if joins { vec!["--join", "one"] } else { vec![] };
+            args.extend(own.then_some("--own-terminal"));
+            args.extend(["--", "sh", "-c", &script]);
+            let mut window = Window::open();
+            let mut child = window.start(&repo, &args);
+            soon("it has begun", || length(&beat) > 0);
+            drop(window);
+            soon("it ends", || is_still(&beat));
+            child.wait().unwrap();
+        })
+    });
+    // Each by itself, so that one that fails does not keep the others from being told.
+    let wrong = cases.map(|case| case.join().is_err());
+    assert_eq!(wrong, [false; 4], "goes on without its window");
+}
+
+/// On macOS a process cannot end before what it wrote to its terminal is read.
+#[test]
+fn a_command_can_still_write_once_its_window_is_closed() {
+    let repo = Repo::new("writes-on");
+    let mut window = Window::open();
+    let script = "trap 'echo one; sleep 0.2; echo two; sleep 0.2; echo three; exit 4' HUP
+echo ready; while :; do sleep 0.05; done";
+    let mut child = window.start(&repo, &["--", "sh", "-c", script]);
+    window.wait_for("ready");
+    drop(window);
+    assert_eq!(child.wait().unwrap().code(), Some(4), "it did not get to end by itself");
+}
+
+/// With `nohup` the user has asked for just that.
+#[test]
+fn a_command_goes_on_without_its_window_if_hangups_are_ignored_for_fsb() {
+    let repo = Repo::new("nohup");
+    let beat = repo.0.join("beat");
+    let mut window = Window::open();
+    let mut shell = Command::new("sh");
+    let fsb = env!("CARGO_BIN_EXE_fsb");
+    let script = format!("trap '' HUP; exec {fsb} -- sh -c 'BEAT=beat; {}'", BEATS);
+    shell.args(["-c", &script]).current_dir(&repo.0).env("HOME", repo.home());
+    let mut child = window.start_first(shell);
+    soon("it has begun", || length(&beat) > 0);
+    drop(window);
+    std::thread::sleep(Duration::from_secs(4)); // longer than others get
+    assert!(!is_still(&beat));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    all_is_over(&repo);
+}
+
+/// Who only connects has not asked for anything, and does not keep the run up.
+#[test]
+fn a_silent_connection_does_not_hold_the_run() {
+    let repo = Repo::new("silent");
+    let mut first = Running::start(&repo, &["--name", "one"], "");
+    let place = repo.home().join(".fsb/runs/one");
+    let connect = "import socket,time
+s=socket.socket(socket.AF_UNIX); s.connect(\"socket\"); print(\"in\",flush=True); time.sleep(8)";
+    let mut silent = Command::new("python3");
+    silent.args(["-c", connect]).current_dir(place).stdout(Stdio::piped());
+    let mut silent = silent.spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(silent.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line, "in\n");
+    assert_eq!(first.end(), Some(0));
+    assert_eq!(silent.try_wait().unwrap(), None, "the run ended before it did");
+    let _ = silent.kill();
+    let _ = silent.wait();
+    all_is_over(&repo);
+}
+
+/// The part inside shares its user with the commands. Whatever is said in its place, the keeper
+/// starts nothing outside.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_keeper_starts_nothing_for_who_is_inside() {
+    let repo = Repo::new("word");
+    let outside = repo.home().join("started");
+    let say = format!(
+        "exec python3 -c 'import ctypes,os,struct
+libc=ctypes.CDLL(None,use_errno=True)
+pid=os.getppid()
+pack=lambda fs: b\"\".join(struct.pack(\"<I\",len(f))+f for f in fs)
+words=pack([b\"/usr/bin/touch\",b\"{}\"])
+got=0
+p=libc.syscall(434,pid,0)
+for fd in range(3,64):
+ mine=libc.syscall(438,p,fd,0)
+ if mine<0: continue
+ got+=1
+ for kind in (8,12,3,4):
+  body=pack([b\"0.1.0\",b\"one\",b\"\",b\"/\",b\"\",words,b\"\",b\"\\0\",b\"\",b\"\"]) if kind!=12 else pack([struct.pack(\"<I\",1),b\"/\",words,b\"\"])
+  try: os.write(mine,bytes([kind])+struct.pack(\"<I\",len(body))+body)
+  except OSError: pass
+print(\"said\",got,ctypes.get_errno(),flush=True)'",
+        outside.display()
+    );
+    let mut first = Running::spawn(&repo, &["--name", "one"], &say);
+    let line = first.line();
+    let _ = first.fsb.wait();
+    assert!(!outside.exists(), "{line}");
+    all_is_over(&repo);
+    assert!(line.starts_with("said") && !line.starts_with("said 0"), "not reached: {line}");
+}
+
+/// The part inside reads nothing more, and the order is more than a socket holds.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_part_inside_that_does_not_read_holds_nobody_up() {
+    let repo = Repo::new("deaf");
+    let mut first = Running::spawn(
+        &repo,
+        &["--name", "one"],
+        "echo ready; pkill -STOP -f ^/fsb-inside; sleep 60",
+    );
+    assert_eq!(first.line(), "ready");
+    std::thread::sleep(Duration::from_millis(300));
+    let mut late = repo.fsb();
+    late.args(["--join", "one", "--", "true"]).args(vec!["x".repeat(100_000); 12]);
+    let mut late = late.stderr(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    first.fsb.kill().unwrap();
+    soon("the run ends", || names(&repo) == 0);
+    let _ = late.kill();
+    let _ = late.wait();
+    all_is_over(&repo);
+}

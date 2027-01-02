@@ -35,7 +35,13 @@ fn killing_fsb_stops_the_sandbox() {
     let repo = Repo::new("killed");
     let mut fsb = repo
         .fsb()
-        .args(["--clone", "--", "sh", "-c", "echo $$; echo \"$TMPDIR\"; exec sleep 60"])
+        .args([
+            "--clone",
+            "--",
+            "sh",
+            "-c",
+            "echo work > made; echo $$; echo \"$TMPDIR\"; exec sleep 60",
+        ])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -47,12 +53,9 @@ fn killing_fsb_stops_the_sandbox() {
     assert_eq!(lines.next(), None);
     let alive = Command::new("kill").args(["-0", &pid]).output().unwrap().status.success();
     assert!(!alive);
-    // Nobody is there to hear of it, and still it cleans up.
-    let (folder, start) = (PathBuf::from(temp).parent().unwrap().to_path_buf(), Instant::now());
-    while folder.exists() {
-        assert!(start.elapsed() < LIMIT, "{} is left", folder.display());
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // Nobody waits for git to bring it back, so the work stays where it was made.
+    let made = PathBuf::from(temp).with_file_name("work").join("made");
+    assert_eq!(fs::read_to_string(made).unwrap(), "work\n");
 }
 
 /// Tools remember by its path that you trust a folder, and what you did in it.
@@ -271,12 +274,12 @@ fn a_shell_works_as_usual_in_the_terminal_that_fsb_is_in() {
     let mut window = Window::open();
     let mut child = window.start(&repo, &["--own-terminal"]);
     window.wait_for("$ ");
-    let shell = window.in_front();
     window.type_in("echo sta\"rted\"; sleep 60\r");
     window.wait_for("started");
-    // Before that, Ctrl-C is for the shell, which goes on to the next command.
+    // Before that Ctrl-C is for the shell, or for what it forked, which loses it: that becomes
+    // the command only once it is in front.
     let start = Instant::now();
-    while window.in_front() == shell {
+    while !look_at(window.in_front()).0.starts_with("sleep") {
         assert!(start.elapsed() < LIMIT, "the shell did not put its command in front");
         std::thread::sleep(Duration::from_millis(5));
     }

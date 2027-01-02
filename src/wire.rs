@@ -466,6 +466,17 @@ mod tests {
         }
     }
 
+    /// It is refused by its length, without waiting for the rest of it.
+    #[test]
+    fn what_is_too_long_is_refused_at_once() {
+        let (ours, theirs) = pair();
+        let length = MAX_FRAME as u32 + 1;
+        (&ours.stream)
+            .write_all(&[&[Kind::Join as u8][..], &length.to_le_bytes()].concat())
+            .unwrap();
+        assert_eq!(theirs.receive().unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+
     /// Cut into two parts at each place, so that a half never holds the keeper up.
     #[test]
     fn news_is_whole_or_not_there() {
